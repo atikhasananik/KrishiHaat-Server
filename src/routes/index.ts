@@ -1,8 +1,8 @@
-import express, { type Express, type Request, type Response } from "express";
-import batchRoutes from "../modules/batches/route.ts";
-import cropRoutes from "../modules/crops/route.ts";
-import statsRoutes from "../modules/stats/route.ts";
-import userRoutes from "../modules/users/route.ts";
+import express, { type Request, type Response } from "express";
+import { batchesRouter } from "../modules/batches/batches.route.ts";
+import { cropsRouter } from "../modules/crops/crops.route.ts";
+import { statsRouter } from "../modules/stats/stats.route.ts";
+import { usersRouter } from "../modules/users/users.route.ts";
 
 const router = express.Router();
 
@@ -10,9 +10,9 @@ router.get("/", (req: Request, res: Response) => {
   res.send({ msg: "server is running..." });
 });
 
-router.use(cropRoutes);
-router.use(batchRoutes);
-router.use(userRoutes);
-router.use(statsRoutes);
+router.use(cropsRouter);
+router.use(batchesRouter);
+router.use(usersRouter);
+router.use(statsRouter);
 
 export default router;

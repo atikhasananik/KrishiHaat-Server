@@ -1,4 +1,4 @@
-import { CROP_CATEGORIES, type CropCategory } from "./model.ts";
+import { CROP_CATEGORIES, type CropCategory } from "./crops.model.ts";
 
 export interface CropInput {
   name: string;

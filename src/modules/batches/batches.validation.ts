@@ -1,5 +1,5 @@
 import { isDistrict } from "../../constants/districts.ts";
-import { CROP_CATEGORIES } from "../crops/model.ts";
+import { CROP_CATEGORIES } from "../crops/crops.model.ts";
 
 export interface CreateBatchInput {
   cropId: string;

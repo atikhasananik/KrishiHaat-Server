@@ -1,5 +1,5 @@
-import { batchesCollection } from "../batches/model.ts";
-import { usersCollection } from "../users/model.ts";
+import { batchesCollection } from "../batches/batches.model.ts";
+import { usersCollection } from "../users/users.model.ts";
 
 export interface AdminStats {
   totalUsers: number;

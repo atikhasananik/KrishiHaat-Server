@@ -1,6 +1,6 @@
 import type { ObjectId } from "mongodb";
 import { db } from "../../config/db.ts";
-import type { CropCategory } from "../crops/model.ts";
+import type { CropCategory } from "../crops/crops.model.ts";
 
 export const BATCH_STATUSES = [
   "open",

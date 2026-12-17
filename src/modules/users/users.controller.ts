@@ -2,8 +2,8 @@ import type { Request, Response } from "express";
 import type { WithId } from "mongodb";
 import { sendError, sendSuccess } from "../../utils/api-response.ts";
 import { normalizeRole } from "../../types/auth.ts";
-import type { UserDocument } from "./model.ts";
-import * as usersService from "./service.ts";
+import type { UserDocument } from "./users.model.ts";
+import * as usersService from "./users.service.ts";
 
 const ROLES = ["user", "operator", "admin"];
 
@@ -23,7 +23,7 @@ function toDto(user: WithId<UserDocument>) {
   };
 }
 
-export async function list(req: Request, res: Response) {
+export async function listPlatformUsers(req: Request, res: Response) {
   const role =
     typeof req.query.role === "string" && req.query.role
       ? req.query.role
@@ -35,7 +35,7 @@ export async function list(req: Request, res: Response) {
   return sendSuccess(res, users.map(toDto), "Users.");
 }
 
-export async function verify(req: Request, res: Response) {
+export async function setOperatorVerification(req: Request, res: Response) {
   const isVerified = (req.body as { isVerified?: unknown })?.isVerified;
   if (typeof isVerified !== "boolean") {
     return sendError(res, 400, "isVerified must be a boolean.");

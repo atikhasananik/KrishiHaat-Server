@@ -1,13 +1,13 @@
 import { ObjectId, type Filter, type Sort } from "mongodb";
 import type { AuthenticatedUser } from "../../types/auth.ts";
 import { AppError } from "../../utils/app-error.ts";
-import { cropsCollection, type CropCategory } from "../crops/model.ts";
+import { cropsCollection, type CropCategory } from "../crops/crops.model.ts";
 import {
   batchesCollection,
   hasConfirmedOrders,
   type BatchDocument,
-} from "./model.ts";
-import type { CreateBatchInput } from "./validators.ts";
+} from "./batches.model.ts";
+import type { CreateBatchInput } from "./batches.validation.ts";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 

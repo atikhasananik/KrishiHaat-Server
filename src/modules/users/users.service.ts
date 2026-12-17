@@ -1,7 +1,7 @@
 import { ObjectId } from "mongodb";
 import { AppError } from "../../utils/app-error.ts";
 import { normalizeRole } from "../../types/auth.ts";
-import { usersCollection } from "./model.ts";
+import { usersCollection } from "./users.model.ts";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 

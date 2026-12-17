@@ -1,0 +1,29 @@
+import { Router } from "express";
+import {
+  requireAdmin,
+  requireOperator,
+  requireVerifiedOperator,
+} from "../../middlewares/require-role.ts";
+import { verifyToken } from "../../middlewares/verify-token.ts";
+import * as controller from "./batches.controller.ts";
+
+export const batchesRouter = Router();
+
+// Public catalogue
+batchesRouter.get("/batches", controller.browseBatches);
+batchesRouter.get("/batches/:id", controller.getBatchDetails);
+
+// Operator (verified for writes)
+batchesRouter.post(
+  "/batches",
+  verifyToken,
+  requireVerifiedOperator,
+  controller.createBatch,
+);
+batchesRouter.get("/operator/batches", verifyToken, requireOperator, controller.listMyBatches);
+batchesRouter.patch("/batches/:id", verifyToken, requireOperator, controller.updateBatch);
+batchesRouter.delete("/batches/:id", verifyToken, requireOperator, controller.deleteBatch);
+
+// Admin overview
+batchesRouter.get("/admin/batches", verifyToken, requireAdmin, controller.listAllBatches);
+

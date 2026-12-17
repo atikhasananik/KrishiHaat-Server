@@ -1,8 +1,8 @@
 import { ObjectId } from "mongodb";
 import { AppError } from "../../utils/app-error.ts";
-import { batchesCollection } from "../batches/model.ts";
-import { cropsCollection } from "./model.ts";
-import type { CropInput } from "./validators.ts";
+import { batchesCollection } from "../batches/batches.model.ts";
+import { cropsCollection } from "./crops.model.ts";
+import type { CropInput } from "./crops.validation.ts";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
