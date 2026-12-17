@@ -1,10 +1,23 @@
-import express, { type Express } from "express";
+import express from "express";
 import cors from "cors";
+import { toNodeHandler } from "better-auth/node";
+import { auth } from "./modules/auth/auth.ts";
 import router from "./routes/index.ts";
 
 const app = express();
 
-app.use(cors());
+// Credentialed CORS for the actual frontend origin only (never a wildcard).
+app.use(
+  cors({
+    origin: process.env.CLIENT_URL ?? "http://localhost:3000",
+    credentials: true,
+  }),
+);
+
+// Better Auth owns /api/v1/auth/* and reads the raw request body itself,
+// so this must be mounted BEFORE express.json().
+app.all("/api/v1/auth/*splat", toNodeHandler(auth));
+
 app.use(express.json());
 
 app.use("/api/v1", router);

@@ -1,0 +1,76 @@
+import { betterAuth } from "better-auth";
+import { mongodbAdapter } from "better-auth/adapters/mongodb";
+import { APIError } from "better-auth/api";
+import { client, db } from "../../config/db.ts";
+
+/**
+ * Better Auth server instance (AUTHENTICATION.md §2–§3).
+ * Owns users/sessions in MongoDB via the native driver adapter; the
+ * frontend never touches the database or the secret.
+ */
+const googleClientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
+const googleClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+
+export const auth = betterAuth({
+  database: mongodbAdapter(db, { client }),
+  baseURL: process.env.BETTER_AUTH_URL,
+  basePath: "/api/v1/auth",
+  trustedOrigins: [process.env.CLIENT_URL ?? "http://localhost:3000"],
+  emailAndPassword: {
+    enabled: true,
+    minPasswordLength: 6,
+  },
+  ...(googleClientId && googleClientSecret
+    ? {
+        socialProviders: {
+          google: {
+            clientId: googleClientId,
+            clientSecret: googleClientSecret,
+          },
+        },
+      }
+    : {}),
+  user: {
+    modelName: "users",
+    additionalFields: {
+      role: {
+        type: "string",
+        required: false,
+        defaultValue: "user",
+        input: true,
+      },
+      phone: { type: "string", required: false, input: true },
+      district: { type: "string", required: false, input: true },
+      address: { type: "string", required: false, input: true },
+      farmName: { type: "string", required: false, input: true },
+      isVerified: {
+        type: "boolean",
+        required: false,
+        defaultValue: false,
+        input: false,
+      },
+    },
+  },
+  databaseHooks: {
+    user: {
+      create: {
+        /**
+         * Sanitisation (AUTHENTICATION.md §3.1, BR-033): keep `operator`
+         * only when submitted exactly; anything else (incl. `admin`)
+         * becomes `user`. `isVerified` is always server-owned. The hook
+         * is idempotent and performs no side effects (retry-safe).
+         */
+        before: async (user) => {
+          const role = user.role === "operator" ? "operator" : "user";
+          if (role === "operator" && !user.farmName) {
+            throw new APIError("BAD_REQUEST", {
+              message:
+                "Farm/Group name is required for operator accounts.",
+            });
+          }
+          return { data: { ...user, role, isVerified: false } };
+        },
+      },
+    },
+  },
+});
