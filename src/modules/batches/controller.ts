@@ -1,0 +1,86 @@
+import type { Request, Response } from "express";
+import type { WithId } from "mongodb";
+import { sendError, sendSuccess } from "../../utils/api-response.ts";
+import type { AuthenticatedUser } from "../../types/auth.ts";
+import { BATCH_STATUSES, type BatchDocument } from "./model.ts";
+import * as batchesService from "./service.ts";
+import { validateBatchInput, validateBrowseQuery } from "./validators.ts";
+
+function toDto(batch: WithId<BatchDocument>) {
+  return {
+    ...batch,
+    _id: batch._id.toString(),
+    cropId: batch.cropId.toString(),
+    harvestDate: batch.harvestDate.toISOString(),
+    createdAt: batch.createdAt.toISOString(),
+    soldKg: batch.totalKg - batch.availableKg,
+    soldOut: batch.status === "open" && batch.availableKg === 0,
+  };
+}
+
+/** verifyToken guarantees the principal on protected routes. */
+function principal(req: Request): AuthenticatedUser {
+  return req.user as AuthenticatedUser;
+}
+
+export async function browse(req: Request, res: Response) {
+  const parsed = validateBrowseQuery(req.query as Record<string, unknown>);
+  if (!parsed.ok) {
+    return sendError(res, 400, "Invalid filters.", parsed.errors);
+  }
+  const result = await batchesService.browseBatches(parsed.value);
+  return sendSuccess(
+    res,
+    { ...result, batches: result.batches.map(toDto) },
+    "Open harvests.",
+  );
+}
+
+export async function detail(req: Request, res: Response) {
+  const batch = await batchesService.getBatchById(String(req.params.id));
+  return sendSuccess(res, toDto(batch), "Harvest.");
+}
+
+export async function create(req: Request, res: Response) {
+  const parsed = validateBatchInput(req.body);
+  if (!parsed.ok) {
+    return sendError(res, 400, "Check the harvest details.", parsed.errors);
+  }
+  const batch = await batchesService.createBatch(principal(req), parsed.value);
+  return sendSuccess(res, toDto(batch), "Harvest published.", 201);
+}
+
+export async function listMine(req: Request, res: Response) {
+  const batches = await batchesService.listOperatorBatches(principal(req).email);
+  return sendSuccess(res, batches.map(toDto), "Your harvests.");
+}
+
+export async function update(req: Request, res: Response) {
+  const parsed = validateBatchInput(req.body, { partial: true });
+  if (!parsed.ok) {
+    return sendError(res, 400, "Check the harvest details.", parsed.errors);
+  }
+  const batch = await batchesService.updateBatch(
+    principal(req),
+    String(req.params.id),
+    parsed.value,
+  );
+  return sendSuccess(res, toDto(batch), "Harvest updated.");
+}
+
+export async function remove(req: Request, res: Response) {
+  await batchesService.deleteBatch(principal(req), String(req.params.id));
+  return sendSuccess(res, { deleted: true }, "Harvest deleted.");
+}
+
+export async function listAll(req: Request, res: Response) {
+  const status =
+    typeof req.query.status === "string" && req.query.status
+      ? req.query.status
+      : undefined;
+  if (status && !(BATCH_STATUSES as readonly string[]).includes(status)) {
+    return sendError(res, 400, "Unknown harvest status.");
+  }
+  const batches = await batchesService.listAllBatches(status);
+  return sendSuccess(res, batches.map(toDto), "All harvests.");
+}

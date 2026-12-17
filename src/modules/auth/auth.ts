@@ -1,6 +1,7 @@
 import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "better-auth/adapters/mongodb";
 import { APIError } from "better-auth/api";
+import { jwt } from "better-auth/plugins";
 import { client, db } from "../../config/db.ts";
 
 /**
@@ -30,6 +31,22 @@ export const auth = betterAuth({
         },
       }
     : {}),
+  plugins: [
+    // Challenge 2: short-lived JWTs for the custom REST API. The role
+    // claim is advisory only; middlewares reload the user from MongoDB.
+    jwt({
+      jwt: {
+        issuer: process.env.BETTER_AUTH_URL,
+        audience: process.env.BETTER_AUTH_URL,
+        expirationTime: "15m",
+        definePayload: ({ user }) => ({
+          id: user.id,
+          email: user.email,
+          role: user.role,
+        }),
+      },
+    }),
+  ],
   user: {
     modelName: "users",
     additionalFields: {

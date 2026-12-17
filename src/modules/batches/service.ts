@@ -1,0 +1,235 @@
+import { ObjectId, type Filter, type Sort } from "mongodb";
+import type { AuthenticatedUser } from "../../types/auth.ts";
+import { AppError } from "../../utils/app-error.ts";
+import { cropsCollection, type CropCategory } from "../crops/model.ts";
+import {
+  batchesCollection,
+  hasConfirmedOrders,
+  type BatchDocument,
+} from "./model.ts";
+import type { CreateBatchInput } from "./validators.ts";
+
+const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
+
+function toObjectId(id: string, label = "Harvest"): ObjectId {
+  if (!OBJECT_ID.test(id)) throw AppError.notFound(`${label} not found.`);
+  return new ObjectId(id);
+}
+
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export async function createBatch(
+  operator: AuthenticatedUser,
+  input: CreateBatchInput,
+) {
+  const cropId = toObjectId(input.cropId, "Crop");
+  const crop = await cropsCollection().findOne({ _id: cropId });
+  if (!crop) throw AppError.notFound("Crop not found.");
+  if (!crop.isActive) {
+    throw AppError.badRequest("This crop is inactive. Choose another one.");
+  }
+
+  const harvestDate = new Date(input.harvestDate);
+  if (harvestDate.getTime() <= Date.now()) {
+    throw AppError.badRequest("Harvest date must be in the future.");
+  }
+
+  const document = {
+    cropId,
+    cropName: crop.name,
+    category: crop.category,
+    title: input.title,
+    description: input.description,
+    image: input.image,
+    district: input.district,
+    harvestDate,
+    totalKg: input.totalKg,
+    availableKg: input.totalKg,
+    pricePerKg: input.pricePerKg,
+    minOrderKg: input.minOrderKg,
+    deliveryCharge: input.deliveryCharge,
+    status: "open" as const,
+    operatorName: operator.name,
+    operatorEmail: operator.email,
+    farmName: operator.farmName ?? operator.name,
+    createdAt: new Date(),
+  };
+
+  const result = await batchesCollection().insertOne(document);
+  return { ...document, _id: result.insertedId };
+}
+
+export interface BrowseOptions {
+  search?: string;
+  category?: string;
+  district?: string;
+  sort?: string;
+  page: number;
+  limit: number;
+}
+
+export async function browseBatches(options: BrowseOptions) {
+  const filter: Filter<BatchDocument> = { status: "open" };
+
+  if (options.search) {
+    const rx = new RegExp(escapeRegex(options.search), "i");
+    filter.$or = [{ title: rx }, { cropName: rx }, { farmName: rx }];
+  }
+  if (options.category) filter.category = options.category as CropCategory;
+  if (options.district) filter.district = options.district;
+
+  const sort: Sort =
+    options.sort === "price-asc"
+      ? { pricePerKg: 1 }
+      : options.sort === "price-desc"
+        ? { pricePerKg: -1 }
+        : options.sort === "harvest-asc"
+          ? { harvestDate: 1 }
+          : { createdAt: -1 };
+
+  const skip = (options.page - 1) * options.limit;
+  const [batches, total] = await Promise.all([
+    batchesCollection()
+      .find(filter)
+      .sort(sort)
+      .skip(skip)
+      .limit(options.limit)
+      .toArray(),
+    batchesCollection().countDocuments(filter),
+  ]);
+
+  return {
+    batches,
+    total,
+    page: options.page,
+    totalPages: Math.max(1, Math.ceil(total / options.limit)),
+  };
+}
+
+export async function getBatchById(id: string) {
+  const batch = await batchesCollection().findOne({ _id: toObjectId(id) });
+  if (!batch) throw AppError.notFound("Harvest not found.");
+  return batch;
+}
+
+export function listOperatorBatches(operatorEmail: string) {
+  return batchesCollection()
+    .find({ operatorEmail })
+    .sort({ createdAt: -1 })
+    .toArray();
+}
+
+export function listAllBatches(status?: string) {
+  const filter: Filter<BatchDocument> = status
+    ? { status: status as BatchDocument["status"] }
+    : {};
+  return batchesCollection().find(filter).sort({ createdAt: -1 }).toArray();
+}
+
+export async function updateBatch(
+  operator: AuthenticatedUser,
+  id: string,
+  patch: Partial<CreateBatchInput>,
+) {
+  const _id = toObjectId(id);
+  const existing = await batchesCollection().findOne({ _id });
+  if (!existing) throw AppError.notFound("Harvest not found.");
+  if (existing.operatorEmail !== operator.email) {
+    throw AppError.forbidden("This harvest belongs to another operator.");
+  }
+  if (existing.status !== "open") {
+    throw AppError.conflict("Only open harvests can be edited.");
+  }
+
+  const $set: Partial<BatchDocument> = {};
+
+  if (patch.title !== undefined) $set.title = patch.title;
+  if (patch.description !== undefined) $set.description = patch.description;
+  if (patch.image !== undefined) $set.image = patch.image;
+  if (patch.district !== undefined) $set.district = patch.district;
+  if (patch.pricePerKg !== undefined) $set.pricePerKg = patch.pricePerKg;
+  if (patch.minOrderKg !== undefined) $set.minOrderKg = patch.minOrderKg;
+  if (patch.deliveryCharge !== undefined) $set.deliveryCharge = patch.deliveryCharge;
+
+  if (patch.harvestDate !== undefined) {
+    const harvestDate = new Date(patch.harvestDate);
+    if (harvestDate.getTime() <= Date.now()) {
+      throw AppError.badRequest("Harvest date must be in the future.");
+    }
+    $set.harvestDate = harvestDate;
+  }
+
+  if (patch.totalKg !== undefined) {
+    const soldKg = existing.totalKg - existing.availableKg;
+    if (patch.totalKg < soldKg) {
+      throw AppError.badRequest(
+        `Total quantity cannot be below the ${soldKg} kg already ordered.`,
+      );
+    }
+    $set.totalKg = patch.totalKg;
+    $set.availableKg = patch.totalKg - soldKg;
+  }
+
+  if (patch.cropId !== undefined) {
+    const cropId = toObjectId(patch.cropId, "Crop");
+    const crop = await cropsCollection().findOne({ _id: cropId });
+    if (!crop) throw AppError.notFound("Crop not found.");
+    if (!crop.isActive) {
+      throw AppError.badRequest("This crop is inactive. Choose another one.");
+    }
+    $set.cropId = cropId;
+    $set.cropName = crop.name;
+    $set.category = crop.category;
+  }
+
+  if (patch.minOrderKg !== undefined && patch.totalKg === undefined) {
+    if (patch.minOrderKg > existing.totalKg) {
+      throw AppError.badRequest(
+        "Minimum order cannot exceed the total quantity.",
+      );
+    }
+  }
+
+  if (Object.keys($set).length === 0) {
+    return existing;
+  }
+
+  const updated = await batchesCollection().findOneAndUpdate(
+    { _id, operatorEmail: operator.email, status: "open" },
+    { $set },
+    { returnDocument: "after" },
+  );
+  if (!updated) {
+    throw AppError.conflict(
+      "This harvest changed in the meantime. Refresh and try again.",
+    );
+  }
+  return updated;
+}
+
+export async function deleteBatch(
+  operator: AuthenticatedUser,
+  id: string,
+) {
+  const _id = toObjectId(id);
+  const existing = await batchesCollection().findOne({ _id });
+  if (!existing) throw AppError.notFound("Harvest not found.");
+  if (existing.operatorEmail !== operator.email) {
+    throw AppError.forbidden("This harvest belongs to another operator.");
+  }
+  if (await hasConfirmedOrders(_id)) {
+    throw AppError.conflict(
+      "This harvest has confirmed orders and cannot be deleted.",
+    );
+  }
+
+  const result = await batchesCollection().deleteOne({
+    _id,
+    operatorEmail: operator.email,
+  });
+  if (!result.deletedCount) {
+    throw AppError.notFound("Harvest not found.");
+  }
+}

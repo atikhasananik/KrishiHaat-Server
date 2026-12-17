@@ -3,6 +3,7 @@ import cors from "cors";
 import { toNodeHandler } from "better-auth/node";
 import { auth } from "./modules/auth/auth.ts";
 import router from "./routes/index.ts";
+import { errorHandler, notFoundHandler } from "./middlewares/error-handler.ts";
 
 const app = express();
 
@@ -21,5 +22,8 @@ app.all("/api/v1/auth/*splat", toNodeHandler(auth));
 app.use(express.json());
 
 app.use("/api/v1", router);
+
+app.use(notFoundHandler);
+app.use(errorHandler);
 
 export default app;
