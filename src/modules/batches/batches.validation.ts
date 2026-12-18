@@ -192,3 +192,87 @@ export function validateBrowseQuery(query: Record<string, unknown>) {
     value: { search, category, district, sort, page, limit },
   };
 }
+
+export interface OperatorBatchQuery {
+  search?: string;
+  status?: "open" | "dispatched" | "delivered" | "cancelled";
+  category?: (typeof CROP_CATEGORIES)[number];
+  page: number;
+  limit: number;
+  sortBy: "createdAt" | "harvestDate" | "pricePerKg" | "title";
+  sortOrder: "asc" | "desc";
+}
+
+export function validateOperatorBatchQuery(
+  query: Record<string, unknown>,
+): { ok: true; value: OperatorBatchQuery } | { ok: false; errors: Record<string, string> } {
+  const errors: Record<string, string> = {};
+
+  const page = query.page === undefined ? 1 : Number(query.page);
+  if (!Number.isInteger(page) || page < 1) errors.page = "page must be ≥ 1.";
+
+  const limit = query.limit === undefined ? 9 : Number(query.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 60) {
+    errors.limit = "limit must be between 1 and 60.";
+  }
+
+  const search =
+    typeof query.search === "string" && query.search.trim()
+      ? query.search.trim().slice(0, 120)
+      : undefined;
+
+  const status =
+    typeof query.status === "string" && query.status
+      ? query.status
+      : undefined;
+  if (
+    status &&
+    !["open", "dispatched", "delivered", "cancelled"].includes(status)
+  ) {
+    errors.status = "Unknown harvest status.";
+  }
+
+  const category =
+    typeof query.category === "string" && query.category
+      ? query.category
+      : undefined;
+  if (
+    category &&
+    !(CROP_CATEGORIES as readonly string[]).includes(category)
+  ) {
+    errors.category = "Unknown category.";
+  }
+
+  const sortBy =
+    typeof query.sortBy === "string" && query.sortBy
+      ? query.sortBy
+      : "createdAt";
+  if (!["createdAt", "harvestDate", "pricePerKg", "title"].includes(sortBy)) {
+    errors.sortBy = "Invalid sort field.";
+  }
+
+  const sortOrder =
+    typeof query.sortOrder === "string" && query.sortOrder
+      ? query.sortOrder
+      : "desc";
+  if (!["asc", "desc"].includes(sortOrder)) {
+    errors.sortOrder = "sortOrder must be asc or desc.";
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return { ok: false, errors };
+  }
+
+  return {
+    ok: true,
+    value: {
+      search,
+      status: status as OperatorBatchQuery["status"],
+      category: category as OperatorBatchQuery["category"],
+      page,
+      limit,
+      sortBy: sortBy as OperatorBatchQuery["sortBy"],
+      sortOrder: sortOrder as OperatorBatchQuery["sortOrder"],
+    },
+  };
+}

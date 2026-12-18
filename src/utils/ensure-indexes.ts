@@ -27,6 +27,19 @@ export async function ensureIndexes() {
     db.collection("payments").createIndex({ buyerEmail: 1, createdAt: -1 }),
     db.collection("payments").createIndex({ operatorEmail: 1 }),
     db.collection("batches").createIndex({ operatorEmail: 1, createdAt: -1 }),
+    db
+      .collection("batches")
+      .createIndex({ operatorEmail: 1, status: 1, createdAt: -1 }),
+    db
+      .collection("batches")
+      .createIndex({ operatorEmail: 1, category: 1, createdAt: -1 }),
+    db
+      .collection("batches")
+      .createIndex({ operatorEmail: 1, harvestDate: 1 }),
+    db
+      .collection("batches")
+      .createIndex({ operatorEmail: 1, pricePerKg: 1 }),
+    db.collection("batches").createIndex({ operatorEmail: 1, title: 1 }),
     db.collection("batches").createIndex({ status: 1, harvestDate: 1 }),
     // Public browse (batches.service browseBatches): open-only, sorted by
     // newest / price, optionally filtered by category or district. Regex

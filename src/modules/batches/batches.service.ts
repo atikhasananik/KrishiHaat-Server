@@ -9,6 +9,7 @@ import {
   type BatchStatus,
 } from "./batches.model.ts";
 import type { CreateBatchInput } from "./batches.validation.ts";
+import type { OperatorBatchQuery } from "./batches.validation.ts";
 import { ordersCollection } from "../orders/orders.model.ts";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
@@ -134,11 +135,60 @@ export async function getBatchById(id: string) {
   return batch;
 }
 
-export function listOperatorBatches(operatorEmail: string) {
-  return batchesCollection()
-    .find({ operatorEmail })
-    .sort({ createdAt: -1 })
+export async function listOperatorBatches(
+  operatorEmail: string,
+  options: OperatorBatchQuery,
+) {
+  const match: Filter<BatchDocument> = { operatorEmail };
+
+  if (options.search) {
+    const rx = new RegExp(escapeRegex(options.search), "i");
+    match.$or = [
+      { title: rx },
+      { cropName: rx },
+      { farmName: rx },
+    ];
+  }
+  if (options.status) match.status = options.status;
+  if (options.category) match.category = options.category;
+
+  const direction = options.sortOrder === "asc" ? 1 : -1;
+  const sort: Sort =
+    options.sortBy === "title"
+      ? { title: direction, _id: direction }
+      : { [options.sortBy]: direction, _id: direction };
+
+  const [result] = await batchesCollection()
+    .aggregate<{
+      data: WithId<BatchDocument>[];
+      meta: { total: number }[];
+    }>([
+      { $match: match },
+      { $sort: sort },
+      {
+        $facet: {
+          data: [
+            { $skip: (options.page - 1) * options.limit },
+            { $limit: options.limit },
+          ],
+          meta: [{ $count: "total" }],
+        },
+      },
+    ])
     .toArray();
+
+  const total = result?.meta[0]?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / options.limit));
+
+  return {
+    batches: result?.data ?? [],
+    total,
+    page: options.page,
+    limit: options.limit,
+    totalPages,
+    hasNextPage: options.page < totalPages,
+    hasPrevPage: options.page > 1,
+  };
 }
 
 export function listAllBatches(status?: string) {

@@ -5,7 +5,11 @@ import type { AuthenticatedUser } from "../../types/auth.ts";
 import { BATCH_STATUSES, type BatchDocument } from "./batches.model.ts";
 import * as batchesService from "./batches.service.ts";
 import { uploadImageToImgbb } from "../../utils/imgbb.ts";
-import { validateBatchInput, validateBrowseQuery } from "./batches.validation.ts";
+import {
+  validateBatchInput,
+  validateBrowseQuery,
+  validateOperatorBatchQuery,
+} from "./batches.validation.ts";
 
 function toDto(batch: WithId<BatchDocument>) {
   return {
@@ -52,8 +56,21 @@ export async function createBatch(req: Request, res: Response) {
 }
 
 export async function listMyBatches(req: Request, res: Response) {
-  const batches = await batchesService.listOperatorBatches(principal(req).email);
-  return sendSuccess(res, batches.map(toDto), "Your harvests.");
+  const parsed = validateOperatorBatchQuery(
+    req.query as Record<string, unknown>,
+  );
+  if (!parsed.ok) {
+    return sendError(res, 400, "Invalid filters.", parsed.errors);
+  }
+  const result = await batchesService.listOperatorBatches(
+    principal(req).email,
+    parsed.value,
+  );
+  return sendSuccess(
+    res,
+    { ...result, batches: result.batches.map(toDto) },
+    "Your harvests.",
+  );
 }
 
 export async function updateBatch(req: Request, res: Response) {
