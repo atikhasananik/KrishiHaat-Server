@@ -150,3 +150,29 @@ export async function listAdminPayments(status?: string) {
     totalValidRevenue: Math.round((revenue[0]?.total ?? 0) * 100) / 100,
   };
 }
+
+/** Operator-scoped payments received + own VALID revenue (token email scope). */
+export async function listOperatorPayments(
+  operatorEmail: string,
+  status?: string,
+) {
+  const filter: { operatorEmail: string; status?: PaymentRecordStatus } =
+    status === "VALID" || status === "FAILED" || status === "CANCELLED"
+      ? { operatorEmail, status }
+      : { operatorEmail };
+
+  const [payments, revenue] = await Promise.all([
+    paymentsCollection().find(filter).sort({ createdAt: -1 }).toArray(),
+    paymentsCollection()
+      .aggregate<{ total: number }>([
+        { $match: { operatorEmail, status: "VALID" } },
+        { $group: { _id: null, total: { $sum: "$amount" } } },
+      ])
+      .toArray(),
+  ]);
+
+  return {
+    payments,
+    totalValidRevenue: Math.round((revenue[0]?.total ?? 0) * 100) / 100,
+  };
+}

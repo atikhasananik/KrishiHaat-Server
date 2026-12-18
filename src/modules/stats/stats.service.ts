@@ -7,6 +7,7 @@ export interface AdminStats {
   totalUsers: number;
   totalFarmers: number;
   totalBuyers: number;
+  totalOrders: number;
   totalHarvests: number;
   pendingApprovals: number;
   totalRevenue: number;
@@ -22,6 +23,7 @@ export async function getAdminStats(): Promise<AdminStats> {
     totalUsers,
     totalFarmers,
     totalBuyers,
+    totalOrders,
     totalHarvests,
     pendingApprovals,
     revenue,
@@ -29,6 +31,7 @@ export async function getAdminStats(): Promise<AdminStats> {
     usersCollection().countDocuments({}),
     usersCollection().countDocuments({ role: "operator" }),
     usersCollection().countDocuments({ role: "user" }),
+    ordersCollection().countDocuments({}),
     batchesCollection().countDocuments({}),
     usersCollection().countDocuments({
       role: "operator",
@@ -46,6 +49,7 @@ export async function getAdminStats(): Promise<AdminStats> {
     totalUsers,
     totalFarmers,
     totalBuyers,
+    totalOrders,
     totalHarvests,
     pendingApprovals,
     totalRevenue: roundMoney(revenue[0]?.total ?? 0),
@@ -101,13 +105,16 @@ export async function getOperatorStats(
 export interface UserStats {
   totalOrders: number;
   activeOrders: number;
+  completedOrders: number;
+  pendingOrders: number;
   totalKgPurchased: number;
   totalSpent: number;
 }
 
 /** Buyer overview: order aggregates + VALID-payment spend (token email scope). */
 export async function getUserStats(buyerEmail: string): Promise<UserStats> {
-  const [totals, activeOrders, spent] = await Promise.all([
+  const [totals, activeOrders, completedOrders, pendingOrders, spent] =
+    await Promise.all([
     ordersCollection()
       .aggregate<{ _id: null; totalOrders: number; totalKg: number }>([
         { $match: { buyerEmail } },
@@ -124,6 +131,8 @@ export async function getUserStats(buyerEmail: string): Promise<UserStats> {
       buyerEmail,
       status: { $in: ["confirmed", "dispatched"] },
     }),
+    ordersCollection().countDocuments({ buyerEmail, status: "delivered" }),
+    ordersCollection().countDocuments({ buyerEmail, status: "pending" }),
     paymentsCollection()
       .aggregate<{ total: number }>([
         { $match: { buyerEmail, status: "VALID" } },
@@ -135,6 +144,8 @@ export async function getUserStats(buyerEmail: string): Promise<UserStats> {
   return {
     totalOrders: totals[0]?.totalOrders ?? 0,
     activeOrders,
+    completedOrders,
+    pendingOrders,
     totalKgPurchased: totals[0]?.totalKg ?? 0,
     totalSpent: roundMoney(spent[0]?.total ?? 0),
   };
