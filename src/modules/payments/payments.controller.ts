@@ -81,3 +81,24 @@ export async function listAdminPayments(req: Request, res: Response) {
     "All transactions.",
   );
 }
+
+/** Payments received for this operator's batches (operator token scope). */
+export async function listOperatorPayments(req: Request, res: Response) {
+  const user = req.user as AuthenticatedUser;
+  const status =
+    typeof req.query.status === "string" && req.query.status
+      ? req.query.status
+      : undefined;
+  const result = await paymentsService.listOperatorPayments(
+    user.email,
+    status,
+  );
+  return sendSuccess(
+    res,
+    {
+      payments: result.payments.map(toDto),
+      totalValidRevenue: result.totalValidRevenue,
+    },
+    "Payments received.",
+  );
+}

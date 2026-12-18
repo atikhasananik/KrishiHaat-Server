@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
   requireAdmin,
+  requireOperator,
   requireUser,
 } from "../../middlewares/require-role.ts";
 import { verifyToken } from "../../middlewares/verify-token.ts";
@@ -14,6 +15,7 @@ paymentsRouter.post("/payment/fail", controller.paymentFail);
 paymentsRouter.post("/payment/cancel", controller.paymentCancel);
 paymentsRouter.post("/payment/ipn", controller.paymentIpn);
 
-// Buyer history + admin audit
+// Buyer history + operator receipts + admin audit
 paymentsRouter.get("/payments/my", verifyToken, requireUser, controller.listMyPayments);
+paymentsRouter.get("/operator/payments", verifyToken, requireOperator, controller.listOperatorPayments);
 paymentsRouter.get("/admin/payments", verifyToken, requireAdmin, controller.listAdminPayments);
