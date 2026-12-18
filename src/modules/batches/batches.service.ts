@@ -69,12 +69,14 @@ export interface BrowseOptions {
   category?: string;
   district?: string;
   sort?: string;
+  availableOnly?: boolean;
   page: number;
   limit: number;
 }
 
 export async function browseBatches(options: BrowseOptions) {
   const match: Filter<BatchDocument> = { status: "open" };
+  if (options.availableOnly) match.availableKg = { $gt: 0 };
 
   if (options.search) {
     const rx = new RegExp(escapeRegex(options.search), "i");

@@ -179,6 +179,15 @@ export function validateBrowseQuery(query: Record<string, unknown>) {
     errors.sort = "sort must be price-asc, price-desc or harvest-asc.";
   }
 
+  let availableOnly = false;
+  if (query.availableOnly !== undefined) {
+    if (query.availableOnly === "true") {
+      availableOnly = true;
+    } else if (query.availableOnly !== "false") {
+      errors.availableOnly = "availableOnly must be true or false.";
+    }
+  }
+
   const search =
     typeof query.search === "string" && query.search.trim()
       ? query.search.trim().slice(0, 120)
@@ -189,7 +198,7 @@ export function validateBrowseQuery(query: Record<string, unknown>) {
   }
   return {
     ok: true as const,
-    value: { search, category, district, sort, page, limit },
+    value: { search, category, district, sort, availableOnly, page, limit },
   };
 }
 

@@ -49,8 +49,10 @@ export async function ensureIndexes() {
     db.collection("batches").createIndex({ operatorEmail: 1, title: 1 }),
     db.collection("batches").createIndex({ status: 1, harvestDate: 1 }),
     // Public browse (batches.service browseBatches): open-only, sorted by
-    // newest / price, optionally filtered by category or district. Regex
-    // search is unanchored, so no index can serve it — these cover the
+    // newest / price, optionally filtered by category, district, or stock.
+    // The availableKg > 0 home filter is residual to the newest-first scan;
+    // indexing that range before createdAt would prevent index-backed sort.
+    // Unanchored regex search has no B-tree path — these cover the common
     // filter + sort stages that run before pagination.
     db.collection("batches").createIndex({ status: 1, createdAt: -1 }),
     db.collection("batches").createIndex({ status: 1, category: 1, createdAt: -1 }),
