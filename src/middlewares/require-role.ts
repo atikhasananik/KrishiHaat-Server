@@ -28,6 +28,25 @@ export const requireUser = requireRole("user");
 export const requireOperator = requireRole("operator");
 export const requireAdmin = requireRole("admin");
 
+/** Only the env-derived super admin (ADR-005) may pass — 403 otherwise. */
+export function requireSuperAdmin(
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+) {
+  try {
+    const user = currentUser(req);
+    if (!user.isSuperAdmin) {
+      throw AppError.forbidden(
+        "Only the super admin can change account roles.",
+      );
+    }
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+
 /** Operators may only create/manage harvests once an admin verified them (BR-021). */
 export function requireVerifiedOperator(
   req: Request,

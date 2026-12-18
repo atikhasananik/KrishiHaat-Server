@@ -3,6 +3,7 @@ import { mongodbAdapter } from "better-auth/adapters/mongodb";
 import { APIError } from "better-auth/api";
 import { jwt } from "better-auth/plugins";
 import { client, db } from "../../config/db.ts";
+import { isSuperAdminEmail } from "../../types/auth.ts";
 
 /**
  * Better Auth server instance (AUTHENTICATION.md §2–§3).
@@ -78,7 +79,14 @@ export const auth = betterAuth({
          * is idempotent and performs no side effects (retry-safe).
          */
         before: async (user) => {
-          const role = user.role === "operator" ? "operator" : "user";
+          // Super admin (ADR-005): the env-configured owner account is
+          // created directly as admin; everyone else can never
+          // self-register as admin.
+          const role = isSuperAdminEmail(user.email)
+            ? "admin"
+            : user.role === "operator"
+              ? "operator"
+              : "user";
           if (role === "operator" && !user.farmName) {
             throw new APIError("BAD_REQUEST", {
               message:

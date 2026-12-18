@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { requireAdmin } from "../../middlewares/require-role.ts";
+import { requireAdmin, requireSuperAdmin } from "../../middlewares/require-role.ts";
 import { verifyToken } from "../../middlewares/verify-token.ts";
 import { uploadImageFile } from "../../utils/imgbb.ts";
 import * as controller from "./users.controller.ts";
@@ -12,6 +12,13 @@ usersRouter.patch(
   verifyToken,
   requireAdmin,
   controller.setOperatorVerification,
+);
+// Role changes are super-admin only (ADR-005); regular admins keep verify.
+usersRouter.patch(
+  "/admin/users/:id/role",
+  verifyToken,
+  requireSuperAdmin,
+  controller.changeUserRole,
 );
 
 // Any authenticated user may upload their own profile picture to ImgBB.

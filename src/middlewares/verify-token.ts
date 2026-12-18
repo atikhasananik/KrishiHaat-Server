@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { db } from "../config/db.ts";
-import { normalizeRole } from "../types/auth.ts";
+import { isSuperAdminEmail, normalizeRole } from "../types/auth.ts";
 import { AppError } from "../utils/app-error.ts";
 
 const authBaseUrl = process.env.BETTER_AUTH_URL ?? "http://localhost:8000";
@@ -47,12 +47,16 @@ export async function verifyToken(
       throw AppError.unauthorized("This account no longer exists.");
     }
 
+    const isSuperAdmin = isSuperAdminEmail(stored.email);
     req.user = {
       id: String(stored._id),
       email: String(stored.email),
       name: String(stored.name ?? ""),
-      role: normalizeRole(stored.role),
+      // Super admin (ADR-005): env-derived; effective role is always
+      // admin even if the stored role was never flipped.
+      role: isSuperAdmin ? "admin" : normalizeRole(stored.role),
       isVerified: stored.isVerified === true,
+      isSuperAdmin,
       farmName:
         typeof stored.farmName === "string" ? stored.farmName : null,
     };
