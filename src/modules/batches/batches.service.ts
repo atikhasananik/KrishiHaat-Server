@@ -6,8 +6,10 @@ import {
   batchesCollection,
   hasConfirmedOrders,
   type BatchDocument,
+  type BatchStatus,
 } from "./batches.model.ts";
 import type { CreateBatchInput } from "./batches.validation.ts";
+import { ordersCollection } from "../orders/orders.model.ts";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
@@ -232,4 +234,67 @@ export async function deleteBatch(
   if (!result.deletedCount) {
     throw AppError.notFound("Harvest not found.");
   }
+}
+
+/** Legal edges only (BR-026); cascades mirror the new batch status onto orders. */
+const LEGAL_TRANSITIONS: Record<string, string> = {
+  open: "dispatched|cancelled",
+  dispatched: "delivered",
+};
+
+export async function transitionBatchStatus(
+  operator: AuthenticatedUser,
+  id: string,
+  nextStatus: string,
+) {
+  const _id = toObjectId(id);
+  const existing = await batchesCollection().findOne({ _id });
+  if (!existing) throw AppError.notFound("Harvest not found.");
+  if (existing.operatorEmail !== operator.email) {
+    throw AppError.forbidden("This harvest belongs to another operator.");
+  }
+  if (!["dispatched", "delivered", "cancelled"].includes(nextStatus)) {
+    throw AppError.badRequest("Choose dispatched, delivered or cancelled.");
+  }
+  if (!(LEGAL_TRANSITIONS[existing.status] ?? "").split("|").includes(nextStatus)) {
+    throw AppError.conflict(
+      `A ${existing.status} harvest cannot move to ${nextStatus}.`,
+    );
+  }
+
+  const updated = await batchesCollection().findOneAndUpdate(
+    { _id, operatorEmail: operator.email, status: existing.status },
+    { $set: { status: nextStatus as BatchStatus } },
+    { returnDocument: "after" },
+  );
+  if (!updated) {
+    throw AppError.conflict(
+      "This harvest changed in the meantime. Refresh and try again.",
+    );
+  }
+
+  let cascaded = 0;
+
+  if (nextStatus === "dispatched") {
+    const result = await ordersCollection().updateMany(
+      { batchId: _id, status: "confirmed" },
+      { $set: { status: "dispatched" } },
+    );
+    cascaded = result.modifiedCount;
+  } else if (nextStatus === "delivered") {
+    const result = await ordersCollection().updateMany(
+      { batchId: _id, status: "dispatched" },
+      { $set: { status: "delivered" } },
+    );
+    cascaded = result.modifiedCount;
+  } else {
+    // Cancel: paid orders become refund-pending; pending/failed untouched.
+    const result = await ordersCollection().updateMany(
+      { batchId: _id, status: "confirmed" },
+      { $set: { status: "cancelled", paymentStatus: "refund_pending" } },
+    );
+    cascaded = result.modifiedCount;
+  }
+
+  return { batch: updated, cascadedOrders: cascaded };
 }

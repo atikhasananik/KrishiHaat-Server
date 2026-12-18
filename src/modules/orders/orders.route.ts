@@ -1,0 +1,23 @@
+import { Router } from "express";
+import {
+  requireOperator,
+  requireUser,
+} from "../../middlewares/require-role.ts";
+import { verifyToken } from "../../middlewares/verify-token.ts";
+import * as controller from "./orders.controller.ts";
+
+export const ordersRouter = Router();
+
+// Buyer (role "user" only — operators/admins cannot order)
+ordersRouter.post("/orders", verifyToken, requireUser, controller.createOrder);
+ordersRouter.get("/orders/my", verifyToken, requireUser, controller.listMyOrders);
+ordersRouter.get("/orders/:id", verifyToken, requireUser, controller.getMyOrder);
+ordersRouter.post("/orders/:id/pay", verifyToken, requireUser, controller.payOrder);
+
+// Operator buyer list for one batch
+ordersRouter.get(
+  "/batches/:id/orders",
+  verifyToken,
+  requireOperator,
+  controller.listBatchOrders,
+);

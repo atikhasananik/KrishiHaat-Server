@@ -1,6 +1,8 @@
 import express, { type Request, type Response } from "express";
 import { batchesRouter } from "../modules/batches/batches.route.ts";
 import { cropsRouter } from "../modules/crops/crops.route.ts";
+import { ordersRouter } from "../modules/orders/orders.route.ts";
+import { paymentsRouter } from "../modules/payments/payments.route.ts";
 import { statsRouter } from "../modules/stats/stats.route.ts";
 import { usersRouter } from "../modules/users/users.route.ts";
 
@@ -14,5 +16,7 @@ router.use(cropsRouter);
 router.use(batchesRouter);
 router.use(usersRouter);
 router.use(statsRouter);
+router.use(ordersRouter);
+router.use(paymentsRouter);
 
 export default router;

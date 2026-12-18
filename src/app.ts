@@ -20,6 +20,8 @@ app.use(
 app.all("/api/v1/auth/*splat", toNodeHandler(auth));
 
 app.use(express.json());
+// SSLCommerz callbacks/IPN arrive as form posts.
+app.use(express.urlencoded({ extended: true }));
 
 app.use("/api/v1", router);
 

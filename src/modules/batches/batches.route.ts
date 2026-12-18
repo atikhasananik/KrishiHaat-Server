@@ -22,6 +22,7 @@ batchesRouter.post(
 );
 batchesRouter.get("/operator/batches", verifyToken, requireOperator, controller.listMyBatches);
 batchesRouter.patch("/batches/:id", verifyToken, requireOperator, controller.updateBatch);
+batchesRouter.patch("/batches/:id/status", verifyToken, requireOperator, controller.transitionBatchStatus);
 batchesRouter.delete("/batches/:id", verifyToken, requireOperator, controller.deleteBatch);
 
 // Admin overview

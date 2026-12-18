@@ -73,6 +73,23 @@ export async function deleteBatch(req: Request, res: Response) {
   return sendSuccess(res, { deleted: true }, "Harvest deleted.");
 }
 
+export async function transitionBatchStatus(req: Request, res: Response) {
+  const status = (req.body as { status?: unknown })?.status;
+  if (typeof status !== "string") {
+    return sendError(res, 400, "A target status is required.");
+  }
+  const result = await batchesService.transitionBatchStatus(
+    principal(req),
+    String(req.params.id),
+    status,
+  );
+  return sendSuccess(
+    res,
+    { batch: toDto(result.batch), cascadedOrders: result.cascadedOrders },
+    "Harvest status updated.",
+  );
+}
+
 export async function listAllBatches(req: Request, res: Response) {
   const status =
     typeof req.query.status === "string" && req.query.status
