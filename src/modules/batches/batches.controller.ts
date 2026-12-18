@@ -4,6 +4,7 @@ import { sendError, sendSuccess } from "../../utils/api-response.ts";
 import type { AuthenticatedUser } from "../../types/auth.ts";
 import { BATCH_STATUSES, type BatchDocument } from "./batches.model.ts";
 import * as batchesService from "./batches.service.ts";
+import { uploadImageToImgbb } from "./batches.imgbb.ts";
 import { validateBatchInput, validateBrowseQuery } from "./batches.validation.ts";
 
 function toDto(batch: WithId<BatchDocument>) {
@@ -71,6 +72,18 @@ export async function updateBatch(req: Request, res: Response) {
 export async function deleteBatch(req: Request, res: Response) {
   await batchesService.deleteBatch(principal(req), String(req.params.id));
   return sendSuccess(res, { deleted: true }, "Harvest deleted.");
+}
+
+/** Multipart image upload → ImgBB URL (file parsed by batches.imgbb.ts). */
+export async function uploadBatchImage(req: Request, res: Response) {
+  const file = req.file as
+    | { buffer: Buffer; mimetype: string; originalname: string }
+    | undefined;
+  if (!file) {
+    return sendError(res, 400, "No image file was sent.");
+  }
+  const url = await uploadImageToImgbb(file);
+  return sendSuccess(res, { url }, "Image uploaded successfully");
 }
 
 export async function transitionBatchStatus(req: Request, res: Response) {
