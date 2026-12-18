@@ -1,4 +1,4 @@
-import { ObjectId, type Filter, type Sort } from "mongodb";
+import { ObjectId, type Filter, type Sort, type WithId } from "mongodb";
 import type { AuthenticatedUser } from "../../types/auth.ts";
 import { AppError } from "../../utils/app-error.ts";
 import { cropsCollection, type CropCategory } from "../crops/crops.model.ts";
@@ -73,14 +73,14 @@ export interface BrowseOptions {
 }
 
 export async function browseBatches(options: BrowseOptions) {
-  const filter: Filter<BatchDocument> = { status: "open" };
+  const match: Filter<BatchDocument> = { status: "open" };
 
   if (options.search) {
     const rx = new RegExp(escapeRegex(options.search), "i");
-    filter.$or = [{ title: rx }, { cropName: rx }, { farmName: rx }];
+    match.$or = [{ title: rx }, { cropName: rx }, { farmName: rx }];
   }
-  if (options.category) filter.category = options.category as CropCategory;
-  if (options.district) filter.district = options.district;
+  if (options.category) match.category = options.category as CropCategory;
+  if (options.district) match.district = options.district;
 
   const sort: Sort =
     options.sort === "price-asc"
@@ -88,25 +88,43 @@ export async function browseBatches(options: BrowseOptions) {
       : options.sort === "price-desc"
         ? { pricePerKg: -1 }
         : options.sort === "harvest-asc"
-          ? { harvestDate: 1 }
-          : { createdAt: -1 };
+          ? { harvestDate: 1, _id: 1 }
+          : { createdAt: -1, _id: 1 };
 
-  const skip = (options.page - 1) * options.limit;
-  const [batches, total] = await Promise.all([
-    batchesCollection()
-      .find(filter)
-      .sort(sort)
-      .skip(skip)
-      .limit(options.limit)
-      .toArray(),
-    batchesCollection().countDocuments(filter),
-  ]);
+  // Aggregation with $facet: one round-trip returns both the page and the
+  // total count, filtering before pagination. No $lookup is needed: batch
+  // documents already snapshot cropName/category/farmName/operatorName at
+  // creation, so there is no joined collection in any filter or response.
+  const [result] = await batchesCollection()
+    .aggregate<{
+      data: WithId<BatchDocument>[];
+      meta: { total: number }[];
+    }>([
+      { $match: match },
+      { $sort: sort },
+      {
+        $facet: {
+          data: [
+            { $skip: (options.page - 1) * options.limit },
+            { $limit: options.limit },
+          ],
+          meta: [{ $count: "total" }],
+        },
+      },
+    ])
+    .toArray();
+
+  const total = result?.meta[0]?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / options.limit));
 
   return {
-    batches,
+    batches: result?.data ?? [],
     total,
     page: options.page,
-    totalPages: Math.max(1, Math.ceil(total / options.limit)),
+    limit: options.limit,
+    totalPages,
+    hasNextPage: options.page < totalPages,
+    hasPrevPage: options.page > 1,
   };
 }
 

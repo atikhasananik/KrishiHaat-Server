@@ -28,5 +28,13 @@ export async function ensureIndexes() {
     db.collection("payments").createIndex({ operatorEmail: 1 }),
     db.collection("batches").createIndex({ operatorEmail: 1, createdAt: -1 }),
     db.collection("batches").createIndex({ status: 1, harvestDate: 1 }),
+    // Public browse (batches.service browseBatches): open-only, sorted by
+    // newest / price, optionally filtered by category or district. Regex
+    // search is unanchored, so no index can serve it — these cover the
+    // filter + sort stages that run before pagination.
+    db.collection("batches").createIndex({ status: 1, createdAt: -1 }),
+    db.collection("batches").createIndex({ status: 1, category: 1, createdAt: -1 }),
+    db.collection("batches").createIndex({ status: 1, district: 1, createdAt: -1 }),
+    db.collection("batches").createIndex({ status: 1, pricePerKg: 1 }),
   ]);
 }
