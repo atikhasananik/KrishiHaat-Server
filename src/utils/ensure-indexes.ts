@@ -6,6 +6,13 @@ import { db } from "../config/db.ts";
  */
 export async function ensureIndexes() {
   await Promise.all([
+    db.collection("users").createIndex({ role: 1, isVerified: 1 }),
+    db.collection("users").createIndex({ createdAt: -1, _id: 1 }),
+    db.collection("users").createIndex({ name: 1, _id: 1 }),
+    db
+      .collection("users")
+      .createIndex({ role: 1, createdAt: -1, _id: 1 }),
+    db.collection("users").createIndex({ role: 1, name: 1, _id: 1 }),
     db.collection("crops").createIndex({ name: 1 }, { unique: true }),
     db
       .collection("orders")

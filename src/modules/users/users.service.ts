@@ -1,4 +1,4 @@
-import { ObjectId } from "mongodb";
+import { ObjectId, type Filter, type Sort } from "mongodb";
 import { AppError } from "../../utils/app-error.ts";
 import {
   isSuperAdminEmail,
@@ -6,15 +6,30 @@ import {
   type AppRole,
   type AuthenticatedUser,
 } from "../../types/auth.ts";
-import { usersCollection } from "./users.model.ts";
+import { usersCollection, type UserDocument } from "./users.model.ts";
+import type { AdminUsersQuery } from "./users.validation.ts";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
-export function listUsers(role?: string) {
-  return usersCollection()
-    .find(role ? { role } : {})
-    .sort({ createdAt: -1 })
-    .toArray();
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function listUsers(options: AdminUsersQuery) {
+  const filter: Filter<UserDocument> = {};
+  if (options.role) filter.role = options.role;
+  if (options.search) {
+    const search = new RegExp(escapeRegex(options.search), "i");
+    filter.$or = [{ name: search }, { email: search }];
+  }
+
+  const direction = options.sortOrder === "asc" ? 1 : -1;
+  const sort: Sort =
+    options.sortBy === "name"
+      ? { name: direction, _id: 1 }
+      : { createdAt: direction, _id: 1 };
+
+  return usersCollection().find(filter).sort(sort).toArray();
 }
 
 export async function setOperatorVerified(

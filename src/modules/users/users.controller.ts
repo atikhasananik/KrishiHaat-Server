@@ -5,10 +5,9 @@ import { isSuperAdminEmail, normalizeRole, type AuthenticatedUser } from "../../
 import type { UserDocument } from "./users.model.ts";
 import * as usersService from "./users.service.ts";
 import {
-  isKnownRole,
   parseIsVerified,
   parseRoleBody,
-  parseRoleQuery,
+  validateAdminUsersQuery,
 } from "./users.validation.ts";
 import { uploadImageToImgbb } from "../../utils/imgbb.ts";
 
@@ -32,11 +31,13 @@ function toDto(user: WithId<UserDocument>) {
 }
 
 export async function listPlatformUsers(req: Request, res: Response) {
-  const role = parseRoleQuery(req.query.role);
-  if (role && !isKnownRole(role)) {
-    return sendError(res, 400, "Unknown role filter.");
+  const parsed = validateAdminUsersQuery(
+    req.query as Record<string, unknown>,
+  );
+  if (!parsed.ok) {
+    return sendError(res, 400, "Invalid user filters.", parsed.errors);
   }
-  const users = await usersService.listUsers(role);
+  const users = await usersService.listUsers(parsed.value);
   return sendSuccess(
     res,
     {
