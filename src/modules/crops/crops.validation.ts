@@ -58,9 +58,11 @@ export function validateCropInput(
     if (!partial) errors.image = "Image URL is required.";
   } else if (
     typeof image !== "string" ||
-    !/^https?:\/\/\S+$/i.test(image.trim())
+    // Absolute http(s) URL, or a same-origin path like /images/crops/mango.webp
+    !/^(\/[^/\s]\S*|https?:\/\/\S+)$/i.test(image.trim())
   ) {
-    errors.image = "Enter a valid http(s) image URL.";
+    errors.image =
+      "Enter a valid http(s) image URL or a same-site path (e.g. /images/crops/mango.webp).";
   } else {
     value.image = image.trim();
   }
