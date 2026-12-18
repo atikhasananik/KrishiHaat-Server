@@ -1,17 +1,11 @@
 import { paymentsCollection, type PaymentRecordStatus } from "./payments.model.ts";
 import { isSslConfigured, validatePayment } from "./payments.sslcommerz.ts";
+import type { CallbackForm } from "./payments.validation.ts";
 import * as ordersService from "../orders/orders.service.ts";
 import type { OrderDocument } from "../orders/orders.model.ts";
 import type { WithId } from "mongodb";
 
 type Order = WithId<OrderDocument>;
-
-export interface CallbackForm {
-  tranId?: string;
-  valId?: string;
-  amount?: string;
-  cardType?: string;
-}
 
 function basePayment(order: Order) {
   return {

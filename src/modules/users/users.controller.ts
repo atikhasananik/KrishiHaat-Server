@@ -1,12 +1,16 @@
 import type { Request, Response } from "express";
 import type { WithId } from "mongodb";
 import { sendError, sendSuccess } from "../../utils/api-response.ts";
-import { isSuperAdminEmail, normalizeRole, type AppRole, type AuthenticatedUser } from "../../types/auth.ts";
+import { isSuperAdminEmail, normalizeRole, type AuthenticatedUser } from "../../types/auth.ts";
 import type { UserDocument } from "./users.model.ts";
 import * as usersService from "./users.service.ts";
+import {
+  isKnownRole,
+  parseIsVerified,
+  parseRoleBody,
+  parseRoleQuery,
+} from "./users.validation.ts";
 import { uploadImageToImgbb } from "../../utils/imgbb.ts";
-
-const ROLES = ["user", "operator", "admin"];
 
 /** Never expose auth internals or hashes; only the fields the table needs. */
 function toDto(user: WithId<UserDocument>) {
@@ -28,11 +32,8 @@ function toDto(user: WithId<UserDocument>) {
 }
 
 export async function listPlatformUsers(req: Request, res: Response) {
-  const role =
-    typeof req.query.role === "string" && req.query.role
-      ? req.query.role
-      : undefined;
-  if (role && !ROLES.includes(role)) {
+  const role = parseRoleQuery(req.query.role);
+  if (role && !isKnownRole(role)) {
     return sendError(res, 400, "Unknown role filter.");
   }
   const users = await usersService.listUsers(role);
@@ -47,8 +48,8 @@ export async function listPlatformUsers(req: Request, res: Response) {
 }
 
 export async function setOperatorVerification(req: Request, res: Response) {
-  const isVerified = (req.body as { isVerified?: unknown })?.isVerified;
-  if (typeof isVerified !== "boolean") {
+  const isVerified = parseIsVerified(req.body);
+  if (isVerified === null) {
     return sendError(res, 400, "isVerified must be a boolean.");
   }
   const user = await usersService.setOperatorVerified(
@@ -64,15 +65,15 @@ export async function setOperatorVerification(req: Request, res: Response) {
 
 /** Change an account's role — super admin only (route guard + service). */
 export async function changeUserRole(req: Request, res: Response) {
-  const role = (req.body as { role?: unknown })?.role;
-  if (typeof role !== "string" || !ROLES.includes(role)) {
+  const role = parseRoleBody(req.body);
+  if (!role) {
     return sendError(res, 400, "Unknown role.");
   }
   const actor = req.user as AuthenticatedUser;
   const user = await usersService.changeUserRole(
     actor,
     String(req.params.id),
-    role as AppRole,
+    role,
   );
   return sendSuccess(res, toDto(user), "Role changed.");
 }
