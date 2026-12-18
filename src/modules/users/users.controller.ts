@@ -4,6 +4,7 @@ import { sendError, sendSuccess } from "../../utils/api-response.ts";
 import { normalizeRole } from "../../types/auth.ts";
 import type { UserDocument } from "./users.model.ts";
 import * as usersService from "./users.service.ts";
+import { uploadImageToImgbb } from "../../utils/imgbb.ts";
 
 const ROLES = ["user", "operator", "admin"];
 
@@ -49,4 +50,16 @@ export async function setOperatorVerification(req: Request, res: Response) {
     toDto(user),
     isVerified ? "Operator verified." : "Operator unverified.",
   );
+}
+
+/** Multipart profile-picture upload → ImgBB URL (any authenticated role). */
+export async function uploadProfileImage(req: Request, res: Response) {
+  const file = req.file as
+    | { buffer: Buffer; mimetype: string; originalname: string }
+    | undefined;
+  if (!file) {
+    return sendError(res, 400, "No image file was sent.");
+  }
+  const url = await uploadImageToImgbb(file);
+  return sendSuccess(res, { url }, "Image uploaded successfully");
 }

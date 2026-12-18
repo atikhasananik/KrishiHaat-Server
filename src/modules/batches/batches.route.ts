@@ -6,7 +6,7 @@ import {
 } from "../../middlewares/require-role.ts";
 import { verifyToken } from "../../middlewares/verify-token.ts";
 import * as controller from "./batches.controller.ts";
-import { uploadBatchImageFile } from "./batches.imgbb.ts";
+import { uploadImageFile } from "../../utils/imgbb.ts";
 
 export const batchesRouter = Router();
 
@@ -26,7 +26,7 @@ batchesRouter.post(
   "/batches/upload-image",
   verifyToken,
   requireVerifiedOperator,
-  uploadBatchImageFile,
+  uploadImageFile,
   controller.uploadBatchImage,
 );
 batchesRouter.patch("/batches/:id", verifyToken, requireOperator, controller.updateBatch);

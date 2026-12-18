@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import multer from "multer";
-import { AppError } from "../../utils/app-error.ts";
+import { AppError } from "./app-error.ts";
 
 /** Shared limits for batch image uploads (mirrored on the client). */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -39,7 +39,7 @@ const upload = multer({
  * Parses a single `image` file field and normalises multer failures
  * (oversize, wrong type) into the standard 400 error envelope.
  */
-export function uploadBatchImageFile(
+export function uploadImageFile(
   req: Request,
   res: Response,
   next: NextFunction,
