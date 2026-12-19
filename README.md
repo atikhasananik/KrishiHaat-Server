@@ -57,3 +57,44 @@ curl -X POST http://localhost:8000/api/v1/ai/chat \
 | `src/modules/ai/ai.validation.ts` | Request validation (roles, lengths, field allow-list) |
 | `src/modules/ai/ai.service.ts` | Live-batch grounding + Groq call + error mapping |
 | `src/modules/ai/ai.controller.ts` / `ai.route.ts` | Envelope response / route + rate limiter |
+
+## Stripe Checkout
+
+Stripe Checkout is the only supported payment provider. Creating an order starts a hosted Stripe Checkout Session; the existing frontend redirects to the returned `gatewayUrl`.
+
+Stripe Checkout charges the server-computed order total in BDT. Stripe lists BDT as a supported presentment currency; amounts are sent as integer paisa (BDT × 100). **Stripe does not list Bangladesh as a supported merchant-account country.** Use credentials for a business in a Stripe-supported country and confirm BDT is enabled for that account. The application cannot verify account eligibility until real credentials are supplied.
+
+### Configuration
+
+Set these server-only values in `.env` and restart the API:
+
+```env
+STRIPE_SECRET_KEY=sk_test_your_secret_key
+STRIPE_WEBHOOK_SECRET=whsec_your_webhook_secret
+```
+
+Both must be configured before starting a Stripe checkout. Never prefix them with `NEXT_PUBLIC_`, commit them, or log their values. `.env.example` contains placeholders only.
+
+### Endpoints
+
+- `POST /api/v1/orders` — creates the order and Checkout Session. The response includes `order`, `gatewayUrl`, and `sessionId`.
+- `POST /api/v1/orders/:id/pay` — re-initiates hosted checkout for the authenticated buyer's pending order; an open session is reused.
+- `GET /api/v1/payments/:paymentId` — authenticated, buyer-owned payment details.
+- `POST /api/v1/payments/webhook` — public to Stripe, protected by raw-body `Stripe-Signature` verification.
+
+The browser success/cancel redirect is informational only. A matching, paid Checkout Session event is the only Stripe confirmation path. The webhook listens for `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, and `payment_intent.payment_failed`. A failed PaymentIntent can be retried within Checkout, so that event is recorded without failing the order; async failure or expiration fails the order. Webhook event IDs are persisted, and successful payment/order/stock updates run in a MongoDB transaction. If valid payment arrives after stock is gone, the payment stays `VALID` and the order becomes `cancelled`/`refund_pending`.
+
+### Local test-mode webhook
+
+1. Configure Stripe test-mode secret and start the API.
+2. Forward signed events to the raw-body endpoint:
+
+   ```bash
+   stripe listen --forward-to localhost:8000/api/v1/payments/webhook
+   ```
+
+3. Copy the `whsec_…` value printed by Stripe CLI into the server `.env` as `STRIPE_WEBHOOK_SECRET`, then restart the API.
+4. With an authenticated buyer JWT, create an order and open the returned `gatewayUrl`. Complete Checkout with a Stripe test card such as `4242 4242 4242 4242`; use a future expiry and any CVC.
+5. Confirm the CLI reports the event delivery and re-read the buyer order/payment. The signed webhook—not the redirect—must set payment/order status and decrement stock exactly once.
+
+Run local automated checks with `npm test`, `npm run typecheck`, and `npm run build`. A real Stripe sandbox flow still requires the owner's test credentials and a reachable local webhook listener.

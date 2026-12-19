@@ -20,7 +20,7 @@ export async function ensureIndexes() {
     db.collection("orders").createIndex({ buyerEmail: 1, createdAt: -1 }),
     db.collection("orders").createIndex({ batchId: 1 }),
     db.collection("orders").createIndex({ operatorEmail: 1 }),
-    // At most one VALID payment per transaction (browser + IPN races).
+    // At most one VALID payment per order transaction.
     db
       .collection("payments")
       .createIndex(
@@ -31,6 +31,22 @@ export async function ensureIndexes() {
           name: "one_valid_payment_per_tran",
         },
       ),
+    db.collection("payments").createIndex(
+      { orderId: 1, provider: 1 },
+      {
+        unique: true,
+        partialFilterExpression: { provider: "stripe" },
+        name: "one_stripe_attempt_per_order",
+      },
+    ),
+    db.collection("payments").createIndex(
+      { stripeCheckoutSessionId: 1 },
+      {
+        unique: true,
+        sparse: true,
+        name: "unique_stripe_checkout_session",
+      },
+    ),
     db.collection("payments").createIndex({ buyerEmail: 1, createdAt: -1 }),
     db.collection("payments").createIndex({ operatorEmail: 1 }),
     db.collection("batches").createIndex({ operatorEmail: 1, createdAt: -1 }),

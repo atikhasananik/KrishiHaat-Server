@@ -104,10 +104,6 @@ export async function getMyOrder(buyerEmail: string, id: string) {
   return order;
 }
 
-export async function getOrderByTranId(tranId: string) {
-  return ordersCollection().findOne({ tranId });
-}
-
 /** Pending order owned by the buyer — used before (re-)initiating payment. */
 export async function getPayableOrder(buyerEmail: string, id: string) {
   const order = await getMyOrder(buyerEmail, id);
@@ -115,41 +111,6 @@ export async function getPayableOrder(buyerEmail: string, id: string) {
     throw AppError.conflict("This order is no longer awaiting payment.");
   }
   return order;
-}
-
-/** FAILED/CANCELLED outcome: pending order becomes failed, stock untouched. */
-export async function failOrder(orderId: ObjectId) {
-  await ordersCollection().updateOne(
-    { _id: orderId, status: "pending" },
-    { $set: { status: "failed" } },
-  );
-}
-
-/**
- * VALID outcome: atomically decrement stock, then confirm the order.
- * Returns false when the stock race was lost (caller marks refund_pending).
- */
-export async function confirmOrderPaid(orderId: ObjectId, batchId: ObjectId, quantityKg: number) {
-  const stock = await batchesCollection().findOneAndUpdate(
-    { _id: batchId, status: "open", availableKg: { $gte: quantityKg } },
-    { $inc: { availableKg: -quantityKg } },
-    { returnDocument: "after" },
-  );
-  if (!stock) return false;
-
-  await ordersCollection().updateOne(
-    { _id: orderId },
-    { $set: { status: "confirmed", paymentStatus: "paid" } },
-  );
-  return true;
-}
-
-/** VALID payment arrived but stock is gone: keep the money evidence, refund-pending. */
-export async function refundPendingOrder(orderId: ObjectId) {
-  await ordersCollection().updateOne(
-    { _id: orderId },
-    { $set: { status: "cancelled", paymentStatus: "refund_pending" } },
-  );
 }
 
 /** Operator's buyer list for one of their own batches, with a summary strip. */

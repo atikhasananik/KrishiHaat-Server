@@ -19,10 +19,12 @@ app.use(
 // so this must be mounted BEFORE express.json().
 app.all("/api/v1/auth/*splat", toNodeHandler(auth));
 
+// Stripe requires the exact request bytes for webhook signature verification.
+app.use(
+  "/api/v1/payments/webhook",
+  express.raw({ type: "application/json", limit: "100kb" }),
+);
 app.use(express.json());
-// SSLCommerz callbacks/IPN arrive as form posts.
-app.use(express.urlencoded({ extended: true }));
-
 app.use("/api/v1", router);
 
 app.use(notFoundHandler);
