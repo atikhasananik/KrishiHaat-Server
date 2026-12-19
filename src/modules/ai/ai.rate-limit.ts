@@ -1,4 +1,4 @@
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import { sendError } from "../../utils/api-response.ts";
 
 /**

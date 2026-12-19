@@ -20,7 +20,7 @@ npm run typecheck
 ```bash
 # in server .env (never commit real values, never prefix with NEXT_PUBLIC_)
 GROQ_API_KEY=your_groq_api_key
-GROQ_MODEL=llama-3.3-70b-versatile   # optional; this is the built-in default
+GROQ_MODEL=openai/gpt-oss-120b   # optional; this is the built-in default
 ```
 
 Restart the server after changing `.env`. On startup the server logs whether Groq is configured (boolean + model only, never the key). Without a key the chat endpoint returns a friendly `502` and the rest of the API is unaffected.

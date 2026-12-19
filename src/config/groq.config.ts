@@ -6,7 +6,7 @@ import Groq from "groq-sdk";
  * server still boots (and reports "NOT configured") when the key is absent
  * instead of failing at import time. GROQ_MODEL overrides the default model.
  */
-const DEFAULT_MODEL = "llama-3.3-70b-versatile";
+const DEFAULT_MODEL = "openai/gpt-oss-120b";
 
 let client: Groq | undefined;
 
