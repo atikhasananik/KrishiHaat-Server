@@ -53,12 +53,24 @@ function formatBatchLine(batch: GroundingBatch): string {
   );
 }
 
+function todayInBangladesh(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Dhaka",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
 /**
- * Live grounding block from real open batches (soonest harvest first).
- * Failures degrade to an honest "unavailable" note — the assistant is
- * instructed never to invent availability from stale or missing data.
+ * Live grounding block from real open batches (soonest harvest first),
+ * headed by today's date so "upcoming / this month" questions are judged
+ * against harvest dates correctly. Failures degrade to an honest
+ * "unavailable" note — the assistant is instructed never to invent
+ * availability from stale or missing data.
  */
 async function buildGroundingContext(): Promise<string> {
+  const dateLine = `Today's date in Bangladesh: ${todayInBangladesh()}.`;
   try {
     const batches = (await db
       .collection("batches")
@@ -68,16 +80,17 @@ async function buildGroundingContext(): Promise<string> {
       .toArray()) as GroundingBatch[];
 
     if (batches.length === 0) {
-      return "Live KrishiHaat data: there are currently no open harvest batches with available quantity. If the user asks for a batch, say so plainly and suggest checking the Harvest Batches page later.";
+      return `${dateLine}\nLive KrishiHaat data: there are currently no open harvest batches with available quantity. If the user asks for a batch, say so plainly and suggest checking the Harvest Batches page later.`;
     }
 
     return [
+      dateLine,
       "Live KrishiHaat data — current open harvest batches (use ONLY these for availability, prices, and quantities; if the user asks about something not listed here, say you do not have that information):",
       ...batches.map(formatBatchLine),
     ].join("\n");
   } catch {
     console.warn("[ai] could not load open batches for grounding context");
-    return "Live batch data is unavailable right now. Do not claim that any batch is available; suggest checking the Harvest Batches page directly.";
+    return `${dateLine}\nLive batch data is unavailable right now. Do not claim that any batch is available; suggest checking the Harvest Batches page directly.`;
   }
 }
 
