@@ -6,11 +6,14 @@ export const MAX_CHAT_CONTENT_LENGTH = 2000;
 
 const ALLOWED_ROLES: readonly string[] = ["user", "assistant"];
 
+/** Client conversation ids are UUIDs; cap generously but finitely. */
+export const MAX_CONVERSATION_ID_LENGTH = 64;
+
 /**
  * Validates `POST /api/v1/ai/chat` bodies in the house style
- * (`{ ok: true, value } | { ok: false, errors }`). Only `messages` is
- * accepted at the top level, and only `role`/`content` per message — the
- * client can never inject a system prompt or extra fields.
+ * (`{ ok: true, value } | { ok: false, errors }`). Only `messages` and
+ * `conversationId` are accepted at the top level, and only `role`/`content`
+ * per message — the client can never inject a system prompt or extra fields.
  */
 export function validateChatRequest(
   body: unknown,
@@ -25,9 +28,16 @@ export function validateChatRequest(
 
   const fields = Object.keys(body);
   for (const field of fields) {
-    if (field !== "messages") {
+    if (field !== "messages" && field !== "conversationId") {
       errors[field] = "Unsupported field.";
     }
+  }
+
+  const rawConversationId = (body as { conversationId?: unknown }).conversationId;
+  const conversationId =
+    typeof rawConversationId === "string" ? rawConversationId.trim() : "";
+  if (!conversationId || conversationId.length > MAX_CONVERSATION_ID_LENGTH) {
+    errors.conversationId = "A conversationId is required.";
   }
 
   const rawMessages = (body as { messages?: unknown }).messages;
@@ -84,5 +94,5 @@ export function validateChatRequest(
     };
   }
 
-  return { ok: true, value: { messages } };
+  return { ok: true, value: { conversationId, messages } };
 }

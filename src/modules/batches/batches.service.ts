@@ -4,7 +4,6 @@ import { AppError } from "../../utils/app-error.ts";
 import { cropsCollection, type CropCategory } from "../crops/crops.model.ts";
 import {
   batchesCollection,
-  hasConfirmedOrders,
   type BatchDocument,
   type BatchStatus,
 } from "./batches.model.ts";
@@ -21,6 +20,18 @@ function toObjectId(id: string, label = "Harvest"): ObjectId {
 
 function escapeRegex(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Delete guard: any confirmed fulfilment-stage order blocks deletion. */
+async function hasConfirmedOrders(batchId: ObjectId): Promise<boolean> {
+  const count = await ordersCollection().countDocuments(
+    {
+      batchId,
+      status: { $in: ["confirmed", "dispatched", "delivered"] },
+    },
+    { limit: 1 },
+  );
+  return count > 0;
 }
 
 export async function createBatch(

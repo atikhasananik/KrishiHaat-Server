@@ -2,9 +2,9 @@ import { rateLimit } from "express-rate-limit";
 import { sendError } from "../../utils/api-response.ts";
 
 /**
- * Per-IP limit for the public (guest-accessible) chat endpoint: protects the
- * Groq quota from anonymous abuse. Applied to /ai/chat only; every other
- * route keeps its existing auth-based protection.
+ * Per-IP limit for the login-only chat endpoint: protects the Groq quota
+ * from runaway clients. Applied to POST /ai/chat only; every other route
+ * keeps its existing auth-based protection.
  */
 export const chatRateLimiter = rateLimit({
   windowMs: 60_000,

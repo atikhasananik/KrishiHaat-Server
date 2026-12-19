@@ -58,5 +58,13 @@ export async function ensureIndexes() {
     db.collection("batches").createIndex({ status: 1, category: 1, createdAt: -1 }),
     db.collection("batches").createIndex({ status: 1, district: 1, createdAt: -1 }),
     db.collection("batches").createIndex({ status: 1, pricePerKg: 1 }),
+    // Krishi AI history (ADR-006/007): one conversation per owner email,
+    // newest-first list for the chat sidebar.
+    db
+      .collection("ai_conversations")
+      .createIndex({ userEmail: 1, conversationId: 1 }, { unique: true }),
+    db
+      .collection("ai_conversations")
+      .createIndex({ userEmail: 1, updatedAt: -1 }),
   ]);
 }

@@ -37,18 +37,3 @@ export interface BatchDocument {
 export function batchesCollection() {
   return db.collection<BatchDocument>("batches");
 }
-
-/**
- * Existence check for the batch-delete guard. Orders are collection #4;
- * reading the count here keeps the service free of raw collection access.
- */
-export async function hasConfirmedOrders(batchId: ObjectId) {
-  const count = await db.collection("orders").countDocuments(
-    {
-      batchId,
-      status: { $in: ["confirmed", "dispatched", "delivered"] },
-    },
-    { limit: 1 },
-  );
-  return count > 0;
-}

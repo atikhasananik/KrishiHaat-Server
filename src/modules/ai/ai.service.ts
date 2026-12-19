@@ -2,6 +2,10 @@ import { db } from "../../config/db.ts";
 import { getGroqClient, getGroqModel } from "../../config/groq.config.ts";
 import { AppError } from "../../utils/app-error.ts";
 import type { AiChatMessage } from "./ai.interface.ts";
+import {
+  aiConversationsCollection,
+  type AiConversationDocument,
+} from "./ai.model.ts";
 import { KRISHI_AI_SYSTEM_PROMPT } from "./ai.system-prompt.ts";
 
 /** How many open batches are included in the AI context per request. */
@@ -94,6 +98,76 @@ async function buildGroundingContext(): Promise<string> {
   }
 }
 
+/** Conversation title from the first user message (mirrors the client). */
+function deriveConversationTitle(messages: AiChatMessage[]): string {
+  const firstUser = messages.find((m) => m.role === "user");
+  const trimmed = (firstUser?.content ?? "New conversation").replace(/\s+/g, " ").trim();
+  return trimmed.length > 42 ? `${trimmed.slice(0, 42)}…` : trimmed || "New conversation";
+}
+
+/**
+ * Persists one successful exchange (client history + new reply) under the
+ * owner's email, replacing the stored transcript. Best-effort by design:
+ * the caller logs and swallows failures because the client keeps its own
+ * local copy and the next successful send re-upserts (self-healing).
+ */
+export async function persistExchange(input: {
+  userEmail: string;
+  conversationId: string;
+  messages: AiChatMessage[];
+  reply: string;
+}): Promise<void> {
+  const now = new Date();
+  const messages = [
+    ...input.messages.map((m) => ({ role: m.role, content: m.content, createdAt: now })),
+    { role: "assistant" as const, content: input.reply, createdAt: now },
+  ];
+  await aiConversationsCollection().updateOne(
+    { conversationId: input.conversationId, userEmail: input.userEmail },
+    {
+      $set: {
+        title: deriveConversationTitle(input.messages),
+        messages,
+        updatedAt: now,
+      },
+      $setOnInsert: {
+        conversationId: input.conversationId,
+        userEmail: input.userEmail,
+        createdAt: now,
+      },
+    },
+    { upsert: true },
+  );
+}
+
+export async function getConversationsForUser(
+  userEmail: string,
+): Promise<AiConversationDocument[]> {
+  return aiConversationsCollection()
+    .find({ userEmail })
+    .sort({ updatedAt: -1 })
+    .limit(20)
+    .toArray();
+}
+
+export async function getConversationForUser(
+  userEmail: string,
+  conversationId: string,
+): Promise<AiConversationDocument | null> {
+  return aiConversationsCollection().findOne({ conversationId, userEmail });
+}
+
+export async function deleteConversationForUser(
+  userEmail: string,
+  conversationId: string,
+): Promise<boolean> {
+  const result = await aiConversationsCollection().deleteOne({
+    conversationId,
+    userEmail,
+  });
+  return result.deletedCount > 0;
+}
+
 function providerErrorStatus(error: unknown): number | undefined {
   if (typeof error === "object" && error !== null && "status" in error) {
     const status = (error as { status?: unknown }).status;
@@ -104,9 +178,9 @@ function providerErrorStatus(error: unknown): number | undefined {
 
 /**
  * Generates the next Krishi AI reply for a validated conversation.
- * Stateless: the client sends history each request; nothing is stored.
- * All provider failures become friendly 502s (API-SPEC D-API-6 pattern) —
- * internal details never reach the client.
+ * The client sends history each request; successful exchanges are then
+ * persisted by `persistExchange` (ADR-007). All provider failures become
+ * friendly 502s (API-SPEC D-API-6 pattern) — no internals reach the client.
  */
 export async function generateReply(messages: AiChatMessage[]): Promise<string> {
   const client = getGroqClient();

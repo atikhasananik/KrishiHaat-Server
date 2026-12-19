@@ -8,6 +8,8 @@ export interface AiChatMessage {
 }
 
 export interface AiChatRequest {
+  /** Client-generated conversation UUID; the exchange is persisted under it. */
+  conversationId: string;
   messages: AiChatMessage[];
 }
 
