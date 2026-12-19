@@ -4,49 +4,49 @@ import { sendSuccess } from "../../utils/api-response.ts";
 import type { AuthenticatedUser } from "../../types/auth.ts";
 import type { PaymentDocument } from "./payments.model.ts";
 import * as paymentsService from "./payments.service.ts";
-import { parseCallbackForm, parseStatusQuery } from "./payments.validation.ts";
-
-const CLIENT_URL = (process.env.CLIENT_URL ?? "http://localhost:3000").replace(/\/+$/, "");
+import * as stripePaymentsService from "./payments.stripe.service.ts";
+import { parseStatusQuery } from "./payments.validation.ts";
 
 function toDto(payment: WithId<PaymentDocument>) {
   return {
-    ...payment,
     _id: payment._id.toString(),
     orderId: payment.orderId.toString(),
     batchId: payment.batchId.toString(),
+    tranId: payment.tranId,
+    provider: payment.provider,
+    amount: payment.amount,
+    amountMinor: payment.amountMinor,
+    currency: payment.currency,
+    status: payment.status,
+    stripeCheckoutSessionId: payment.stripeCheckoutSessionId,
+    stripePaymentIntentId: payment.stripePaymentIntentId,
+    stripeReviewRequired: payment.stripeReviewRequired,
+    stripeReviewReason: payment.stripeReviewReason,
+    buyerEmail: payment.buyerEmail,
+    operatorEmail: payment.operatorEmail,
+    cropName: payment.cropName,
+    category: payment.category,
     createdAt: payment.createdAt.toISOString(),
+    updatedAt: payment.updatedAt?.toISOString(),
   };
 }
 
-function resultRedirect(res: Response, page: string, tranId?: string) {
-  const query = tranId ? `?tranId=${encodeURIComponent(tranId)}` : "";
-  return res.redirect(303, `${CLIENT_URL}/payment/${page}${query}`);
+export async function getMyPayment(req: Request, res: Response) {
+  const user = req.user as AuthenticatedUser;
+  const payment = await paymentsService.getMyPayment(
+    user.email,
+    String(req.params.paymentId),
+  );
+  return sendSuccess(res, toDto(payment), "Payment.");
 }
 
-/** Browser return — a hint only; the service re-validates with the provider. */
-export async function paymentSuccess(req: Request, res: Response) {
-  const form = parseCallbackForm(req.body);
-  const outcome = await paymentsService.handleSuccess(form);
-  return resultRedirect(res, outcome === "success" ? "success" : "fail", form.tranId);
-}
-
-export async function paymentFail(req: Request, res: Response) {
-  const form = parseCallbackForm(req.body);
-  await paymentsService.handleFailure(form, "FAILED");
-  return resultRedirect(res, "fail", form.tranId);
-}
-
-export async function paymentCancel(req: Request, res: Response) {
-  const form = parseCallbackForm(req.body);
-  await paymentsService.handleFailure(form, "CANCELLED");
-  return resultRedirect(res, "cancel", form.tranId);
-}
-
-/** Server-to-server notification; same validation, JSON ack. */
-export async function paymentIpn(req: Request, res: Response) {
-  const form = parseCallbackForm(req.body);
-  const outcome = await paymentsService.handleSuccess(form);
-  return res.status(200).json({ success: outcome === "success" });
+/** Stripe's signature is verified against the raw body in the service. */
+export async function stripeWebhook(req: Request, res: Response) {
+  const result = await stripePaymentsService.handleStripeWebhook(
+    req.body,
+    req.get("stripe-signature"),
+  );
+  return sendSuccess(res, result, "Stripe webhook processed.");
 }
 
 export async function listMyPayments(req: Request, res: Response) {

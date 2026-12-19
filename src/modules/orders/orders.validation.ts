@@ -48,6 +48,13 @@ export function validateCreateOrder(body: unknown): OrderValidation {
       : "";
   if (!deliveryAddress) errors.deliveryAddress = "Delivery address is required.";
 
+  if (
+    body.paymentProvider !== undefined &&
+    body.paymentProvider !== "stripe"
+  ) {
+    errors.paymentProvider = "Stripe is the only supported payment provider.";
+  }
+
   if (Object.keys(errors).length > 0) return { ok: false, errors };
   return {
     ok: true,

@@ -25,7 +25,7 @@ HOW PRE-ORDERING WORKS FOR BUYERS
 1. Browse open harvests on the Harvest Batches page and open a batch to see its details.
 2. Check the crop, farm, district, harvest date, price per kg, minimum order, delivery charge, and available quantity.
 3. Choose whole kilograms between the minimum order and the available quantity. The total is quantity x price per kg plus the delivery charge, shown before payment.
-4. Pay in full at checkout through the SSLCommerz secure payment gateway. KrishiHaat does not offer cash on delivery. If a buyer leaves checkout before paying, nothing is charged.
+4. Pay in full at checkout through Stripe Checkout. KrishiHaat does not offer cash on delivery. If a buyer leaves checkout before paying, nothing is charged.
 5. After harvest, the farmer dispatches the batch and then marks it delivered. The buyer dashboard status is always the most up-to-date information. The harvest date is a timeframe, not a guaranteed delivery date, because weather and farming conditions can shift timelines. A paid, confirmed order cannot be cancelled from the buyer's account. If a harvest fails entirely, the batch is cancelled and paid orders show as Refund Pending.
 
 HOW A FARMER SELLS ON KRISHIHAAT (OPERATORS)
