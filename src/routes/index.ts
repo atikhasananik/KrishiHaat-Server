@@ -1,4 +1,5 @@
 import express, { type Request, type Response } from "express";
+import { aiRouter } from "../modules/ai/ai.route.ts";
 import { batchesRouter } from "../modules/batches/batches.route.ts";
 import { cropsRouter } from "../modules/crops/crops.route.ts";
 import { ordersRouter } from "../modules/orders/orders.route.ts";
@@ -18,5 +19,6 @@ router.use(usersRouter);
 router.use(statsRouter);
 router.use(ordersRouter);
 router.use(paymentsRouter);
+router.use(aiRouter);
 
 export default router;
