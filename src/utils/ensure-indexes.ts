@@ -1,101 +1,220 @@
+import {
+  MongoNetworkError,
+  MongoServerError,
+  MongoServerSelectionError,
+  MongoTopologyClosedError,
+  type Collection,
+  type Document,
+  type IndexDescription,
+} from "mongodb";
 import { db } from "../config/db.ts";
+import {
+  assertNoDuplicateIndexDefinitions,
+  buildUniqueKeyCheckPipeline,
+  findEquivalentIndex,
+  indexKeysMatch,
+  INDEX_DEFINITIONS,
+  type IndexDefinition,
+} from "./index-definitions.ts";
+
+export class IndexInitializationError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "IndexInitializationError";
+  }
+}
+
+export function isMongoConnectionFailure(error: unknown): boolean {
+  if (
+    error instanceof MongoNetworkError ||
+    error instanceof MongoServerSelectionError ||
+    error instanceof MongoTopologyClosedError
+  ) {
+    return true;
+  }
+
+  if (!(error instanceof MongoServerError)) return false;
+  return [
+    "HostUnreachable",
+    "HostNotFound",
+    "NetworkTimeout",
+    "ShutdownInProgress",
+    "PrimarySteppedDown",
+  ].includes(error.codeName ?? "");
+}
+
+interface CollectionIndexes {
+  collection: Collection<Document>;
+  missing: IndexDefinition[];
+}
+
+function groupByCollection(): Map<string, IndexDefinition[]> {
+  const grouped = new Map<string, IndexDefinition[]>();
+  for (const definition of INDEX_DEFINITIONS) {
+    const definitions = grouped.get(definition.collection) ?? [];
+    definitions.push(definition);
+    grouped.set(definition.collection, definitions);
+  }
+  return grouped;
+}
+
+function requestedIndexName(definition: IndexDefinition): string {
+  if (definition.options?.name) return definition.options.name;
+  return Object.entries(definition.key)
+    .map(([field, direction]) => `${field}_${direction}`)
+    .join("_");
+}
+
+function indexFailure(
+  definition: IndexDefinition,
+  detail: string,
+  cause?: unknown,
+): IndexInitializationError {
+  return new IndexInitializationError(
+    `Index initialization failed for "${definition.collection}.${requestedIndexName(definition)}": ${detail}`,
+    cause === undefined ? undefined : { cause },
+  );
+}
+
+async function assertNoDuplicateValues(
+  collection: Collection<Document>,
+  definition: IndexDefinition,
+): Promise<void> {
+  const options = definition.options;
+  if (!options?.unique) return;
+  const pipeline = buildUniqueKeyCheckPipeline(definition);
+
+  const aggregateOptions = options.collation
+    ? { collation: options.collation }
+    : undefined;
+  let duplicate: { _id: Document; count: number } | null;
+  try {
+    duplicate = await collection
+      .aggregate<{ _id: Document; count: number }>(
+        pipeline,
+        aggregateOptions,
+      )
+      .next();
+  } catch (error) {
+    if (isMongoConnectionFailure(error)) throw error;
+    if (error instanceof IndexInitializationError) throw error;
+    const detail =
+      error instanceof MongoServerError
+        ? `MongoDB ${error.codeName ?? error.code} while checking duplicate values`
+        : `${error instanceof Error ? error.name : "Unknown error"} while checking duplicate values`;
+    throw indexFailure(definition, detail, error);
+  }
+  if (duplicate) {
+    throw indexFailure(
+      definition,
+      `duplicate values prevent the required unique index (at least ${duplicate.count} documents share a key); no data was changed.`,
+    );
+  }
+}
+
+async function inspectCollectionIndexes(
+  collectionName: string,
+  definitions: IndexDefinition[],
+): Promise<CollectionIndexes> {
+  const collection = db.collection<Document>(collectionName);
+  let existingIndexes: IndexDescription[];
+  try {
+    existingIndexes = await collection.listIndexes().toArray();
+  } catch (error) {
+    if (error instanceof MongoServerError && error.code === 26) {
+      existingIndexes = [];
+    } else if (isMongoConnectionFailure(error)) {
+      throw error;
+    } else if (error instanceof MongoServerError) {
+      throw new IndexInitializationError(
+        `Could not inspect indexes for collection "${collectionName}" (MongoDB ${error.codeName ?? error.code}).`,
+        { cause: error },
+      );
+    } else {
+      throw new IndexInitializationError(
+        `Could not inspect indexes for collection "${collectionName}" (${error instanceof Error ? error.name : "unknown error"}).`,
+        { cause: error },
+      );
+    }
+  }
+
+  const missing: IndexDefinition[] = [];
+  for (const definition of definitions) {
+    if (findEquivalentIndex(existingIndexes, definition)) continue;
+
+    const sameKeyIndex = existingIndexes.find((existing) =>
+      indexKeysMatch(existing, definition),
+    );
+    if (sameKeyIndex) {
+      throw indexFailure(
+        definition,
+        `existing index "${sameKeyIndex.name ?? "(unnamed)"}" has the same keys but incompatible options; no index was renamed or dropped.`,
+      );
+    }
+    missing.push(definition);
+  }
+
+  return { collection, missing };
+}
+
+async function createMissingIndex(
+  collection: Collection<Document>,
+  definition: IndexDefinition,
+): Promise<void> {
+  try {
+    await collection.createIndex(definition.key, definition.options);
+  } catch (error) {
+    if (isMongoConnectionFailure(error)) throw error;
+
+    if (error instanceof MongoServerError) {
+      const detail =
+        error.code === 85 || error.code === 86
+          ? `MongoDB reported ${error.codeName ?? error.code}; an existing index has conflicting options or name. No index was dropped or renamed.`
+          : error.code === 11000
+            ? "duplicate values appeared while building the unique index; no documents were modified."
+            : `MongoDB reported ${error.codeName ?? error.code}.`;
+      throw indexFailure(definition, detail, error);
+    }
+
+    throw indexFailure(
+      definition,
+      `MongoDB returned ${error instanceof Error ? error.name : "an unknown error"}.`,
+      error,
+    );
+  }
+}
 
 /**
- * Indexes the query shapes rely on (INDEXES-AND-QUERIES). Created once
- * at boot; MongoDB treats repeat calls as no-ops.
+ * Reuse existing indexes with matching keys and semantic options, regardless
+ * of their names. Only absent indexes are created; incompatible indexes fail
+ * clearly and are never dropped or renamed automatically.
  */
-export async function ensureIndexes() {
-  await Promise.all([
-    db.collection("users").createIndex({ role: 1, isVerified: 1 }),
-    db.collection("users").createIndex({ createdAt: -1, _id: 1 }),
-    db.collection("users").createIndex({ name: 1, _id: 1 }),
-    db
-      .collection("users")
-      .createIndex({ role: 1, createdAt: -1, _id: 1 }),
-    db.collection("users").createIndex({ role: 1, name: 1, _id: 1 }),
-    db.collection("crops").createIndex({ name: 1 }, { unique: true }),
-    db
-      .collection("orders")
-      .createIndex({ tranId: 1 }, { unique: true }),
-    db.collection("orders").createIndex({ buyerEmail: 1, createdAt: -1 }),
-    db.collection("orders").createIndex({ batchId: 1 }),
-    db.collection("orders").createIndex({ operatorEmail: 1 }),
-    // At most one VALID payment per order transaction.
-    db
-      .collection("payments")
-      .createIndex(
-        { tranId: 1 },
-        {
-          unique: true,
-          partialFilterExpression: { status: "VALID" },
-          name: "one_valid_payment_per_tran",
-        },
-      ),
-    db.collection("payments").createIndex(
-      { orderId: 1, provider: 1 },
-      {
-        unique: true,
-        partialFilterExpression: { provider: "stripe" },
-        name: "one_stripe_attempt_per_order",
-      },
+export async function ensureIndexes(): Promise<void> {
+  try {
+    assertNoDuplicateIndexDefinitions(INDEX_DEFINITIONS);
+  } catch (error) {
+    throw new IndexInitializationError(
+      error instanceof Error ? error.message : "Duplicate index definitions.",
+      { cause: error },
+    );
+  }
+
+  const grouped = groupByCollection();
+  const inspected = await Promise.all(
+    [...grouped].map(([collection, definitions]) =>
+      inspectCollectionIndexes(collection, definitions),
     ),
-    db.collection("payments").createIndex(
-      { stripeCheckoutSessionId: 1 },
-      {
-        unique: true,
-        sparse: true,
-        name: "unique_stripe_checkout_session",
-      },
+  );
+
+  for (const item of inspected) {
+    for (const definition of item.missing) {
+      await assertNoDuplicateValues(item.collection, definition);
+    }
+  }
+
+  await Promise.all(
+    inspected.flatMap(({ collection, missing }) =>
+      missing.map((definition) => createMissingIndex(collection, definition)),
     ),
-    db.collection("payments").createIndex({ buyerEmail: 1, createdAt: -1 }),
-    db.collection("payments").createIndex({ operatorEmail: 1 }),
-    // Reviews (owner-approved collection exception): one review per order,
-    // grouped farm ratings, and newest-first batch review pages.
-    db.collection("reviews").createIndex(
-      { orderId: 1 },
-      { unique: true, name: "one_review_per_order" },
-    ),
-    db.collection("reviews").createIndex(
-      { operatorEmail: 1 },
-      { name: "reviews_operator_idx" },
-    ),
-    db.collection("reviews").createIndex({
-      batchId: 1,
-      createdAt: -1,
-      _id: -1,
-    }, { name: "reviews_batch_created_idx" }),
-    db.collection("batches").createIndex({ operatorEmail: 1, createdAt: -1 }),
-    db
-      .collection("batches")
-      .createIndex({ operatorEmail: 1, status: 1, createdAt: -1 }),
-    db
-      .collection("batches")
-      .createIndex({ operatorEmail: 1, category: 1, createdAt: -1 }),
-    db
-      .collection("batches")
-      .createIndex({ operatorEmail: 1, harvestDate: 1 }),
-    db
-      .collection("batches")
-      .createIndex({ operatorEmail: 1, pricePerKg: 1 }),
-    db.collection("batches").createIndex({ operatorEmail: 1, title: 1 }),
-    db.collection("batches").createIndex({ status: 1, harvestDate: 1 }),
-    // Public browse (batches.service browseBatches): open-only, sorted by
-    // newest / price, optionally filtered by category, district, or stock.
-    // The availableKg > 0 home filter is residual to the newest-first scan;
-    // indexing that range before createdAt would prevent index-backed sort.
-    // Unanchored regex search has no B-tree path — these cover the common
-    // filter + sort stages that run before pagination.
-    db.collection("batches").createIndex({ status: 1, createdAt: -1 }),
-    db.collection("batches").createIndex({ status: 1, category: 1, createdAt: -1 }),
-    db.collection("batches").createIndex({ status: 1, district: 1, createdAt: -1 }),
-    db.collection("batches").createIndex({ status: 1, pricePerKg: 1 }),
-    // Krishi AI history (ADR-006/007): one conversation per owner email,
-    // newest-first list for the chat sidebar.
-    db
-      .collection("ai_conversations")
-      .createIndex({ userEmail: 1, conversationId: 1 }, { unique: true }),
-    db
-      .collection("ai_conversations")
-      .createIndex({ userEmail: 1, updatedAt: -1 }),
-  ]);
+  );
 }

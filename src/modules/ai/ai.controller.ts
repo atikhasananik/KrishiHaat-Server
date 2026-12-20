@@ -15,6 +15,8 @@ function toConversationDto(doc: AiConversationDocument) {
       role: m.role,
       content: m.content,
       createdAt: m.createdAt.toISOString(),
+      ...(m.intent ? { intent: m.intent } : {}),
+      ...(m.batches ? { batches: m.batches } : {}),
     })),
   };
 }
@@ -42,20 +44,22 @@ export async function chatWithAi(req: Request, res: Response) {
     throw AppError.badRequest("Please check your message and try again.", parsed.errors);
   }
 
-  const reply = await aiService.generateReply(parsed.value.messages);
+  const response = await aiService.answerChat(parsed.value.messages);
 
   try {
     await aiService.persistExchange({
       userEmail: user.email,
       conversationId: parsed.value.conversationId,
       messages: parsed.value.messages,
-      reply,
+      reply: response.reply,
+      intent: response.intent,
+      batches: response.batches,
     });
   } catch (error) {
     console.warn("[ai] could not persist conversation:", error instanceof Error ? error.message : error);
   }
 
-  return sendSuccess(res, { reply }, "AI response generated successfully");
+  return sendSuccess(res, response, "AI response generated successfully");
 }
 
 /** GET /api/v1/ai/conversations — the caller's saved chats, newest first. */
