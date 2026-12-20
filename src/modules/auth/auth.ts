@@ -10,13 +10,10 @@ import { isSuperAdminEmail } from "../../types/auth.ts";
  * Owns users/sessions in MongoDB via the native driver adapter; the
  * frontend never touches the database or the secret.
  */
-const googleClientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
-const googleClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
 // Same-origin deployment guard (ADR-009): the browser only ever talks to
-// CLIENT_URL, so the OAuth redirect_uri and the session cookie must belong to
-// that same origin. If BETTER_AUTH_URL points somewhere else, the callback
-// sets a cookie on a host the app never reads — a silent login loop with no
-// server error to chase. Warn loudly at boot instead.
+// CLIENT_URL, so Better Auth cookies must belong to that same origin. If
+// BETTER_AUTH_URL points elsewhere, the browser may not send the session
+// cookie back to the client.
 const originOf = (value?: string) => {
   if (!value) return null;
   try {
@@ -49,27 +46,10 @@ export const auth = betterAuth({
       maxAge: 300,
     },
   },
-  // OAuth callback failures (a replayed/expired state, a denied consent
-  // screen, an expired code) return the user to the *client* login page
-  // with ?error=<code> instead of stranding them on this API's bare
-  // /error page. A retry from there starts a fresh, single-use state.
-  onAPIError: {
-    errorURL: `${process.env.CLIENT_URL ?? "http://localhost:3000"}/login`,
-  },
   emailAndPassword: {
     enabled: true,
     minPasswordLength: 6,
   },
-  ...(googleClientId && googleClientSecret
-    ? {
-        socialProviders: {
-          google: {
-            clientId: googleClientId,
-            clientSecret: googleClientSecret,
-          },
-        },
-      }
-    : {}),
   plugins: [
     // Challenge 2: short-lived JWTs for the custom REST API. The role
     // claim is advisory only; middlewares reload the user from MongoDB.
