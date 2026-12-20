@@ -17,5 +17,9 @@ app.listen(process.env.PORT, () => {
       ? `configured (model: ${getGroqModel()})`
       : "NOT configured (GROQ_API_KEY missing)",
   );
-  connectToMongoDB().then(() => ensureIndexes());
+  connectToMongoDB()
+    .then(() => ensureIndexes())
+    .catch((error) => {
+      console.error("MongoDB connection failed at startup:", error);
+    });
 });
