@@ -49,6 +49,21 @@ export async function ensureIndexes() {
     ),
     db.collection("payments").createIndex({ buyerEmail: 1, createdAt: -1 }),
     db.collection("payments").createIndex({ operatorEmail: 1 }),
+    // Reviews (owner-approved collection exception): one review per order,
+    // grouped farm ratings, and newest-first batch review pages.
+    db.collection("reviews").createIndex(
+      { orderId: 1 },
+      { unique: true, name: "one_review_per_order" },
+    ),
+    db.collection("reviews").createIndex(
+      { operatorEmail: 1 },
+      { name: "reviews_operator_idx" },
+    ),
+    db.collection("reviews").createIndex({
+      batchId: 1,
+      createdAt: -1,
+      _id: -1,
+    }, { name: "reviews_batch_created_idx" }),
     db.collection("batches").createIndex({ operatorEmail: 1, createdAt: -1 }),
     db
       .collection("batches")

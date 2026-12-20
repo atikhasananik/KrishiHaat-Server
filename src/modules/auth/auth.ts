@@ -81,6 +81,12 @@ if (isProduction) {
       throw new Error(`[auth] ${name} must be a valid HTTPS origin in production.`);
     }
   }
+
+  if (authOrigin !== clientOrigin) {
+    throw new Error(
+      "[auth] BETTER_AUTH_URL and CLIENT_URL must match the browser-facing client origin in production.",
+    );
+  }
 }
 
 export const auth = betterAuth({

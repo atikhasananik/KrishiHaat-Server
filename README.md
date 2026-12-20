@@ -58,6 +58,37 @@ curl -X POST http://localhost:8000/api/v1/ai/chat \
 | `src/modules/ai/ai.service.ts` | Live-batch grounding + Groq call + error mapping |
 | `src/modules/ai/ai.controller.ts` / `ai.route.ts` | Envelope response / route + rate limiter |
 
+## Ratings and Reviews
+
+The ADR-015 extension lets a buyer leave one immutable review for their own
+successfully paid and delivered order. `POST /api/v1/reviews` accepts only
+`orderId`, `rating` (integer 1–5), and a trimmed `comment` (10–500 characters).
+The service derives the buyer, batch, and farm/operator from the authenticated
+identity and saved order; a unique `reviews.orderId` index prevents duplicate
+reviews, including concurrent submissions.
+
+Public batch responses include farm-wide `averageRating` and `totalReviews`.
+`GET /api/v1/reviews/batch/:batchId?page=1&limit=5` returns newest verified
+reviews with a minimized buyer name (first name + last initial), rating,
+comment, and date; buyer emails and full names are not public. Rating
+aggregation groups by `operatorEmail` and is performed for the page's distinct
+farms, rather than querying once per batch.
+
+```json
+{
+  "success": true,
+  "message": "Review saved.",
+  "data": {
+    "_id": "<review-id>",
+    "rating": 5,
+    "comment": "Fresh produce and excellent quality.",
+    "reviewerDisplayName": "Amina R.",
+    "verifiedPurchase": true,
+    "createdAt": "<timestamp>"
+  }
+}
+```
+
 ## Stripe Checkout
 
 Stripe Checkout is the only supported payment provider. Creating an order starts a hosted Stripe Checkout Session; the existing frontend redirects to the returned `gatewayUrl`.

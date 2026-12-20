@@ -10,6 +10,7 @@ import {
 import type { CreateBatchInput } from "./batches.validation.ts";
 import type { OperatorBatchQuery } from "./batches.validation.ts";
 import { ordersCollection } from "../orders/orders.model.ts";
+import { getFarmRatings } from "../reviews/reviews.service.ts";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
@@ -85,6 +86,21 @@ export interface BrowseOptions {
   limit: number;
 }
 
+async function attachFarmRatings<T extends { operatorEmail: string }>(
+  batches: T[],
+) {
+  const ratings = await getFarmRatings(
+    batches.map((batch) => batch.operatorEmail),
+  );
+  return batches.map((batch) => ({
+    ...batch,
+    ...(ratings.get(batch.operatorEmail) ?? {
+      averageRating: 0,
+      totalReviews: 0,
+    }),
+  }));
+}
+
 export async function browseBatches(options: BrowseOptions) {
   const match: Filter<BatchDocument> = { status: "open" };
   if (options.availableOnly) match.availableKg = { $gt: 0 };
@@ -132,7 +148,7 @@ export async function browseBatches(options: BrowseOptions) {
   const totalPages = Math.max(1, Math.ceil(total / options.limit));
 
   return {
-    batches: result?.data ?? [],
+    batches: await attachFarmRatings(result?.data ?? []),
     total,
     page: options.page,
     limit: options.limit,
@@ -145,7 +161,7 @@ export async function browseBatches(options: BrowseOptions) {
 export async function getBatchById(id: string) {
   const batch = await batchesCollection().findOne({ _id: toObjectId(id) });
   if (!batch) throw AppError.notFound("Harvest not found.");
-  return batch;
+  return (await attachFarmRatings([batch]))[0]!;
 }
 
 export async function listOperatorBatches(

@@ -2,6 +2,7 @@ import { ObjectId } from "mongodb";
 import type { AuthenticatedUser } from "../../types/auth.ts";
 import { AppError } from "../../utils/app-error.ts";
 import { batchesCollection } from "../batches/batches.model.ts";
+import { getReviewedOrderIds } from "../reviews/reviews.service.ts";
 import {
   generateTranId,
   ordersCollection,
@@ -88,11 +89,18 @@ export function assertOrderStatus(value: string | undefined): OrderStatus | unde
 }
 
 /** Buyer-scoped list (always filtered by the token email). */
-export function listMyOrders(buyerEmail: string, status?: OrderStatus) {
-  return ordersCollection()
+export async function listMyOrders(buyerEmail: string, status?: OrderStatus) {
+  const orders = await ordersCollection()
     .find(status ? { buyerEmail, status } : { buyerEmail })
     .sort({ createdAt: -1 })
     .toArray();
+  const reviewedOrderIds = await getReviewedOrderIds(
+    orders.map((order) => order._id),
+  );
+  return orders.map((order) => ({
+    ...order,
+    reviewed: reviewedOrderIds.has(order._id.toString()),
+  }));
 }
 
 export async function getMyOrder(buyerEmail: string, id: string) {
