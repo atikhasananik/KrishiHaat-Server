@@ -11,6 +11,7 @@ import type { CreateBatchInput } from "./batches.validation.ts";
 import type { OperatorBatchQuery } from "./batches.validation.ts";
 import { ordersCollection } from "../orders/orders.model.ts";
 import { getFarmRatings } from "../reviews/reviews.service.ts";
+import { DISTRICTS } from "../../constants/districts.ts";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
@@ -86,6 +87,21 @@ export interface BrowseOptions {
   limit: number;
 }
 
+export interface PriceBound {
+  value: number;
+  inclusive: boolean;
+}
+
+export interface AiBatchSearchCriteria {
+  terms: string[];
+  category?: CropCategory;
+  district?: string;
+  minPricePerKg?: PriceBound;
+  maxPricePerKg?: PriceBound;
+  harvestDateRange?: { from: Date; before: Date };
+  sortBy: "price" | "harvest";
+}
+
 async function attachFarmRatings<T extends { operatorEmail: string }>(
   batches: T[],
 ) {
@@ -156,6 +172,74 @@ export async function browseBatches(options: BrowseOptions) {
     hasNextPage: options.page < totalPages,
     hasPrevPage: options.page > 1,
   };
+}
+
+const AI_BATCH_SEARCH_LIMIT = 5;
+
+export function buildAiBatchFilter(
+  criteria: AiBatchSearchCriteria,
+): Filter<BatchDocument> {
+  const match: Filter<BatchDocument> = {
+    status: "open",
+    availableKg: { $gt: 0 },
+  };
+  if (criteria.category) match.category = criteria.category;
+  if (criteria.district) {
+    const district = DISTRICTS.find(
+      (value) => value.toLowerCase() === criteria.district?.toLowerCase(),
+    );
+    if (district) match.district = district;
+  }
+
+  if (criteria.minPricePerKg || criteria.maxPricePerKg) {
+    const price: NonNullable<Filter<BatchDocument>["pricePerKg"]> = {};
+    if (criteria.minPricePerKg) {
+      price[criteria.minPricePerKg.inclusive ? "$gte" : "$gt"] =
+        criteria.minPricePerKg.value;
+    }
+    if (criteria.maxPricePerKg) {
+      price[criteria.maxPricePerKg.inclusive ? "$lte" : "$lt"] =
+        criteria.maxPricePerKg.value;
+    }
+    match.pricePerKg = price;
+  }
+
+  if (criteria.harvestDateRange) {
+    match.harvestDate = {
+      $gte: criteria.harvestDateRange.from,
+      $lt: criteria.harvestDateRange.before,
+    };
+  }
+
+  const terms = criteria.terms
+    .map((term) => term.trim())
+    .filter((term) => term.length > 0)
+    .slice(0, 5);
+  if (terms.length > 0) {
+    match.$and = terms.map((term) => {
+      const rx = new RegExp(escapeRegex(term), "i");
+      return {
+        $or: [{ title: rx }, { cropName: rx }],
+      };
+    });
+  }
+  return match;
+}
+
+export async function searchAvailableBatchesForAi(
+  criteria: AiBatchSearchCriteria,
+) {
+  const filter = buildAiBatchFilter(criteria);
+  const sort: Sort =
+    criteria.sortBy === "price"
+      ? { pricePerKg: 1, harvestDate: 1, _id: 1 }
+      : { harvestDate: 1, _id: 1 };
+  const batches = await batchesCollection()
+    .find(filter)
+    .sort(sort)
+    .limit(AI_BATCH_SEARCH_LIMIT)
+    .toArray();
+  return attachFarmRatings(batches);
 }
 
 export async function getBatchById(id: string) {

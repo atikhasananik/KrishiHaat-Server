@@ -11,9 +11,9 @@ npm run typecheck
 
 ## Krishi AI chatbot (Groq)
 
-**What it does:** Krishi AI is KrishiHaat's agricultural assistant. It answers farming questions (crops, soil, irrigation, fertilizer, pest management) in English or Bangla, explains how harvest pre-ordering works, and — for marketplace questions — recommends from the **live open batches** in MongoDB (crop, district, harvest date, price/kg, available kg). It never invents batches, prices, or farmer details, and it has no access to user accounts, orders, or payments.
+**What it does:** Krishi AI answers farming questions in English or Bangla and searches live KrishiHaat inventory for marketplace requests. A deterministic server parser recognizes stored product names, existing categories, canonical districts, price bounds, and a requested current month; Bengali product names match only when they exist in batch data. Search results must be `status: "open"` with `availableKg > 0`, and are capped at five. The assistant does not search users, orders, or payments.
 
-**How it uses Groq:** the browser never calls Groq. The frontend POSTs conversation history to this server; the `modules/ai` service adds the server-owned Krishi AI system prompt plus a compact live-batches context (soonest-harvest open batches, capped at 12), then calls the Groq chat API via the official `groq-sdk`. Conversations are **saved to MongoDB** (`ai_conversations`, one document per conversation scoped by the owner's email — login required, ADR-007); the client also resends recent history (last 20 messages) with each request for context.
+**How it uses Groq:** the browser never calls Groq. For marketplace questions the AI service searches through the existing batch service first, then sends Groq only a compact JSON context of those matches. The API returns `{reply, intent, batches}`; `batches` contains only public card fields and can be rendered as linked batch cards. Matching batch snapshots are saved with assistant messages in `ai_conversations` so saved conversations retain their cards; the UI warns that inventory can change and links to the live batch page. A successful no-match search returns a deterministic honest response without calling Groq. If MongoDB search fails, the endpoint returns 503 and does not ask Groq to guess. If Groq fails after a successful product search, real cards remain available with a deterministic fallback reply; a general farming question still returns a friendly 502.
 
 **Configure:**
 
@@ -27,19 +27,45 @@ Restart the server after changing `.env`. On startup the server logs whether Gro
 
 **Endpoint:** `POST /api/v1/ai/chat` — **login required** (Buyer/Operator JWT, owner decision ADR-007; guests 401, admins 403), rate-limited to 20 requests/min/IP. Saved-history endpoints: `GET /ai/conversations`, `GET /ai/conversations/:id`, `DELETE /ai/conversations/:id` (own conversations only).
 
-Request:
+Request (recent client history is capped at 20 messages):
 
 ```json
 { "conversationId": "<client-generated-uuid>", "messages": [ { "role": "user", "content": "ধান চাষের জন্য কোন মাটি ভালো?" } ] }
 ```
 
-Successful response:
+Successful marketplace response:
 
 ```json
-{ "success": true, "message": "AI response generated successfully", "data": { "reply": "..." } }
+{
+  "success": true,
+  "message": "AI response generated successfully",
+  "data": {
+    "reply": "I found a matching open harvest.",
+    "intent": "product_search",
+    "batches": [{
+      "_id": "<actual-batch-object-id>",
+      "title": "Himsagar Mango",
+      "cropName": "Mango",
+      "category": "Fruit",
+      "image": "<stored-public-image-url>",
+      "district": "Rajshahi",
+      "harvestDate": "<ISO date>",
+      "totalKg": 80,
+      "availableKg": 50,
+      "pricePerKg": 80,
+      "minOrderKg": 5,
+      "deliveryCharge": 60,
+      "status": "open",
+      "farmName": "Green Valley Farm",
+      "averageRating": 4.5,
+      "totalReviews": 12,
+      "soldOut": false
+    }]
+  }
+}
 ```
 
-Errors use the standard envelope: `401` missing/invalid login, `403` wrong account type (admin), `400` invalid request (empty/oversized messages, a `system` role, unknown fields), `429` rate limited, `502` AI busy/unconfigured/provider failure (friendly message, no internals leaked).
+For general questions, `intent` is `general_agriculture` and `batches` is empty. A no-match product response is still `200` with an honest `reply` and an empty array. Errors use the standard envelope: `401` missing/invalid login, `403` wrong account type (admin), `400` invalid request, `429` rate limited, `503` live MongoDB search unavailable, `502` general-answer Groq failure. Provider/database internals and secrets are not returned.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/ai/chat \
@@ -54,8 +80,10 @@ curl -X POST http://localhost:8000/api/v1/ai/chat \
 |---|---|
 | `src/config/groq.config.ts` | Lazy Groq client + model/key from env |
 | `src/modules/ai/ai.system-prompt.ts` | Krishi AI system instruction |
+| `src/modules/ai/ai.intent.ts` | Deterministic product/general intent and bounded search-criteria extraction |
 | `src/modules/ai/ai.validation.ts` | Request validation (roles, lengths, field allow-list) |
-| `src/modules/ai/ai.service.ts` | Live-batch grounding + Groq call + error mapping |
+| `src/modules/ai/ai.service.ts` | Intent orchestration, structured grounding, safe provider fallback, persistence |
+| `src/modules/batches/batches.service.ts` | Validated available-batch search and grouped farm ratings |
 | `src/modules/ai/ai.controller.ts` / `ai.route.ts` | Envelope response / route + rate limiter |
 
 ## Ratings and Reviews

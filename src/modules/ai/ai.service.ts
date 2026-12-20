@@ -1,102 +1,25 @@
-import { db } from "../../config/db.ts";
 import { getGroqClient, getGroqModel } from "../../config/groq.config.ts";
 import { AppError } from "../../utils/app-error.ts";
-import type { AiChatMessage } from "./ai.interface.ts";
+import {
+  searchAvailableBatchesForAi,
+  type AiBatchSearchCriteria,
+} from "../batches/batches.service.ts";
+import type {
+  AiBatchResult,
+  AiChatMessage,
+  AiChatResponse,
+} from "./ai.interface.ts";
+import { parseAiIntent } from "./ai.intent.ts";
 import {
   aiConversationsCollection,
   type AiConversationDocument,
 } from "./ai.model.ts";
 import { KRISHI_AI_SYSTEM_PROMPT } from "./ai.system-prompt.ts";
 
-/** How many open batches are included in the AI context per request. */
-const MAX_GROUNDING_BATCHES = 12;
-
 const UNAVAILABLE_MESSAGE =
   "Krishi AI is not available right now. Please try again later.";
 const BUSY_MESSAGE =
   "Krishi AI is busy right now. Please wait a moment and try again.";
-
-interface GroundingBatch {
-  title?: unknown;
-  cropName?: unknown;
-  district?: unknown;
-  farmName?: unknown;
-  harvestDate?: unknown;
-  pricePerKg?: unknown;
-  minOrderKg?: unknown;
-  deliveryCharge?: unknown;
-  totalKg?: unknown;
-  availableKg?: unknown;
-}
-
-function formatDateValue(value: unknown): string {
-  if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return value.toISOString().slice(0, 10);
-  }
-  if (typeof value === "string" && value.length >= 10) return value.slice(0, 10);
-  return "date not specified";
-}
-
-function formatNumber(value: unknown): string {
-  return typeof value === "number" && Number.isFinite(value) ? String(value) : "?";
-}
-
-function formatString(value: unknown): string {
-  return typeof value === "string" && value.trim() ? value.trim() : "Unknown";
-}
-
-function formatBatchLine(batch: GroundingBatch): string {
-  const title = formatString(batch.title).slice(0, 80);
-  return (
-    `- ${title} (${formatString(batch.cropName)}) by ${formatString(batch.farmName)}, ` +
-    `${formatString(batch.district)}: ${formatNumber(batch.pricePerKg)} BDT/kg, ` +
-    `${formatNumber(batch.availableKg)} kg available (of ${formatNumber(batch.totalKg)} kg), ` +
-    `harvest ${formatDateValue(batch.harvestDate)}, ` +
-    `minimum order ${formatNumber(batch.minOrderKg)} kg, ` +
-    `delivery charge ${formatNumber(batch.deliveryCharge)} BDT.`
-  );
-}
-
-function todayInBangladesh(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Dhaka",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-}
-
-/**
- * Live grounding block from real open batches (soonest harvest first),
- * headed by today's date so "upcoming / this month" questions are judged
- * against harvest dates correctly. Failures degrade to an honest
- * "unavailable" note — the assistant is instructed never to invent
- * availability from stale or missing data.
- */
-async function buildGroundingContext(): Promise<string> {
-  const dateLine = `Today's date in Bangladesh: ${todayInBangladesh()}.`;
-  try {
-    const batches = (await db
-      .collection("batches")
-      .find({ status: "open", availableKg: { $gt: 0 } })
-      .sort({ harvestDate: 1, _id: 1 })
-      .limit(MAX_GROUNDING_BATCHES)
-      .toArray()) as GroundingBatch[];
-
-    if (batches.length === 0) {
-      return `${dateLine}\nLive KrishiHaat data: there are currently no open harvest batches with available quantity. If the user asks for a batch, say so plainly and suggest checking the Harvest Batches page later.`;
-    }
-
-    return [
-      dateLine,
-      "Live KrishiHaat data — current open harvest batches (use ONLY these for availability, prices, and quantities; if the user asks about something not listed here, say you do not have that information):",
-      ...batches.map(formatBatchLine),
-    ].join("\n");
-  } catch {
-    console.warn("[ai] could not load open batches for grounding context");
-    return `${dateLine}\nLive batch data is unavailable right now. Do not claim that any batch is available; suggest checking the Harvest Batches page directly.`;
-  }
-}
 
 /** Conversation title from the first user message (mirrors the client). */
 function deriveConversationTitle(messages: AiChatMessage[]): string {
@@ -116,13 +39,42 @@ export async function persistExchange(input: {
   conversationId: string;
   messages: AiChatMessage[];
   reply: string;
+  intent: AiChatResponse["intent"];
+  batches: AiBatchResult[];
 }): Promise<void> {
   const now = new Date();
-  const messages = [
-    ...input.messages.map((m) => ({ role: m.role, content: m.content, createdAt: now })),
-    { role: "assistant" as const, content: input.reply, createdAt: now },
-  ];
-  await aiConversationsCollection().updateOne(
+  const collection = aiConversationsCollection();
+  const priorConversation = await collection.findOne(
+    { conversationId: input.conversationId, userEmail: input.userEmail },
+    { projection: { messages: 1 } },
+  );
+  const priorMessages = priorConversation?.messages ?? [];
+  let priorCursor = 0;
+  const messages = input.messages.map((message) => {
+    const priorIndex = priorMessages.findIndex(
+      (prior, index) =>
+        index >= priorCursor &&
+        prior.role === message.role &&
+        prior.content === message.content,
+    );
+    const prior = priorIndex >= 0 ? priorMessages[priorIndex] : undefined;
+    if (priorIndex >= 0) priorCursor = priorIndex + 1;
+    return {
+      ...message,
+      createdAt: prior?.createdAt ?? now,
+      ...(message.role === "assistant" && prior?.batches
+        ? { intent: prior.intent, batches: prior.batches }
+        : {}),
+    };
+  });
+  messages.push({
+    role: "assistant",
+    content: input.reply,
+    createdAt: now,
+    intent: input.intent,
+    batches: input.batches,
+  });
+  await collection.updateOne(
     { conversationId: input.conversationId, userEmail: input.userEmail },
     {
       $set: {
@@ -176,18 +128,154 @@ function providerErrorStatus(error: unknown): number | undefined {
   return undefined;
 }
 
+function toAiBatchResult(batch: Awaited<ReturnType<typeof searchAvailableBatchesForAi>>[number]): AiBatchResult {
+  return {
+    _id: batch._id!.toString(),
+    title: batch.title,
+    cropName: batch.cropName,
+    category: batch.category,
+    image: batch.image,
+    district: batch.district,
+    harvestDate: batch.harvestDate.toISOString(),
+    totalKg: batch.totalKg,
+    availableKg: batch.availableKg,
+    pricePerKg: batch.pricePerKg,
+    minOrderKg: batch.minOrderKg,
+    deliveryCharge: batch.deliveryCharge,
+    status: "open",
+    farmName: batch.farmName,
+    averageRating: batch.averageRating,
+    totalReviews: batch.totalReviews,
+    soldOut: false,
+  };
+}
+
+function productGroundingContext(batches: AiBatchResult[]): string {
+  const results = batches.map((batch) => ({
+    batchId: batch._id,
+    title: batch.title,
+    cropName: batch.cropName,
+    category: batch.category,
+    farmName: batch.farmName,
+    district: batch.district,
+    harvestDate: batch.harvestDate,
+    pricePerKg: batch.pricePerKg,
+    availableKg: batch.availableKg,
+    totalKg: batch.totalKg,
+    minOrderKg: batch.minOrderKg,
+    deliveryCharge: batch.deliveryCharge,
+    status: batch.status,
+  }));
+  return `Verified live MongoDB search results (JSON):\n${JSON.stringify({
+    intent: "product_search",
+    results,
+  })}`;
+}
+
+function noMatchReply(message: string): string {
+  return /\p{Script=Bengali}/u.test(message)
+    ? "দুঃখিত, এই মুহূর্তে মিলে এমন কোনো খোলা ও মজুত থাকা ব্যাচ খুঁজে পাইনি। পরে আবার Harvest Batches পেজে দেখুন।"
+    : "Sorry, I couldn't find any matching batches that are currently open and in stock. Please check the Harvest Batches page again later.";
+}
+
+function marketplaceFallback(message: string, count: number): string {
+  if (/\p{Script=Bengali}/u.test(message)) {
+    return `আপনার অনুরোধের সঙ্গে মেলে এমন ${count}টি খোলা ব্যাচ পেয়েছি। অর্ডারের আগে ব্যাচের পাতায় বর্তমান মজুত দেখে নিন।`;
+  }
+  return `I found ${count} open batch${count === 1 ? "" : "es"} matching your request. Check each batch page for current availability before ordering.`;
+}
+
+function safeFailureLabel(error: unknown): string {
+  const name = error instanceof Error ? error.name : "error";
+  return name.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || "error";
+}
+
+interface AnswerDependencies {
+  searchBatches: (
+    criteria: AiBatchSearchCriteria,
+  ) => Promise<AiBatchResult[]>;
+  generate: (messages: AiChatMessage[], grounding?: string) => Promise<string>;
+}
+
+const answerDependencies: AnswerDependencies = {
+  searchBatches: async (criteria) =>
+    (await searchAvailableBatchesForAi(criteria)).map(toAiBatchResult),
+  generate: generateReply,
+};
+
+/** Search first for marketplace intents, then generate a grounded answer. */
+export async function answerChat(
+  messages: AiChatMessage[],
+  dependencies: AnswerDependencies = answerDependencies,
+): Promise<AiChatResponse> {
+  const latestUserMessage = [...messages].reverse().find((message) => message.role === "user");
+  if (!latestUserMessage) {
+    throw AppError.badRequest("Send a message to Krishi AI.");
+  }
+
+  const parsedIntent = parseAiIntent(latestUserMessage.content);
+  if (parsedIntent.intent === "general_agriculture") {
+    return {
+      reply: await dependencies.generate(messages),
+      intent: parsedIntent.intent,
+      batches: [],
+    };
+  }
+
+  let batches: AiBatchResult[];
+  try {
+    batches = await dependencies.searchBatches(parsedIntent.criteria);
+  } catch (error) {
+    console.error(`[ai] live batch search failed (${safeFailureLabel(error)})`);
+    throw new AppError(
+      503,
+      "Live harvest listings are unavailable right now. Please try again shortly.",
+    );
+  }
+
+  if (batches.length === 0) {
+    return {
+      reply: noMatchReply(latestUserMessage.content),
+      intent: parsedIntent.intent,
+      batches: [],
+    };
+  }
+
+  try {
+    return {
+      reply: await dependencies.generate(
+        messages,
+        productGroundingContext(batches),
+      ),
+      intent: parsedIntent.intent,
+      batches,
+    };
+  } catch (error) {
+    console.warn(`[ai] using grounded batch reply fallback (${safeFailureLabel(error)})`);
+    return {
+      reply: marketplaceFallback(latestUserMessage.content, batches.length),
+      intent: parsedIntent.intent,
+      batches,
+    };
+  }
+}
+
 /**
  * Generates the next Krishi AI reply for a validated conversation.
  * The client sends history each request; successful exchanges are then
  * persisted by `persistExchange` (ADR-007). All provider failures become
  * friendly 502s (API-SPEC D-API-6 pattern) — no internals reach the client.
  */
-export async function generateReply(messages: AiChatMessage[]): Promise<string> {
+export async function generateReply(
+  messages: AiChatMessage[],
+  grounding?: string,
+): Promise<string> {
   const client = getGroqClient();
   if (!client) throw new AppError(502, UNAVAILABLE_MESSAGE);
 
-  const grounding = await buildGroundingContext();
-  const systemPrompt = `${KRISHI_AI_SYSTEM_PROMPT}\n\n${grounding}`;
+  const systemPrompt = grounding
+    ? `${KRISHI_AI_SYSTEM_PROMPT}\n\n${grounding}`
+    : KRISHI_AI_SYSTEM_PROMPT;
 
   try {
     const completion = await client.chat.completions.create(
