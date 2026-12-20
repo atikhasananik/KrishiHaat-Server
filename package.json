@@ -8,7 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/modules/payments/payments.stripe.test.ts"
+    "test": "tsx --test src/modules/payments/payments.stripe.test.ts src/modules/reviews/reviews.validation.test.ts"
   },
   "keywords": [],
   "author": "",

@@ -1,7 +1,9 @@
 import type { WithId } from "mongodb";
 import type { OrderDocument } from "./orders.model.ts";
 
-export function toOrderDto(order: WithId<OrderDocument>) {
+export function toOrderDto(
+  order: WithId<OrderDocument> & { reviewed?: boolean },
+) {
   return {
     ...order,
     paymentProvider: undefined,
