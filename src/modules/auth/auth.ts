@@ -12,12 +12,29 @@ import { isSuperAdminEmail } from "../../types/auth.ts";
  */
 const googleClientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
 const googleClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+// Production frontend and API are different sites (*.vercel.app), so the
+// default SameSite=Lax session cookie is withheld on cross-site XHR.
+// None+Secure lets the browser send it; http (local dev) keeps Lax.
+const isHttpsBaseUrl = process.env.BETTER_AUTH_URL?.startsWith("https://") ?? false;
 
 export const auth = betterAuth({
   database: mongodbAdapter(db, { client }),
   baseURL: process.env.BETTER_AUTH_URL,
   basePath: "/api/v1/auth",
   trustedOrigins: [process.env.CLIENT_URL ?? "http://localhost:3000"],
+  advanced: isHttpsBaseUrl
+    ? { defaultCookieAttributes: { sameSite: "none" as const, secure: true } }
+    : undefined,
+  // Session snapshot cached in a signed cookie (5 min): get-session is
+  // served without a DB hit until expiry, then refreshes from MongoDB.
+  // UX-only staleness — API authZ always reloads role/isVerified from DB.
+  session: {
+    cookieCache: {
+      enabled: true,
+      strategy: "jwt",
+      maxAge: 300,
+    },
+  },
   emailAndPassword: {
     enabled: true,
     minPasswordLength: 6,
@@ -36,6 +53,7 @@ export const auth = betterAuth({
     // Challenge 2: short-lived JWTs for the custom REST API. The role
     // claim is advisory only; middlewares reload the user from MongoDB.
     jwt({
+      sessionCookieCache: true,
       jwt: {
         issuer: process.env.BETTER_AUTH_URL,
         audience: process.env.BETTER_AUTH_URL,
