@@ -21,3 +21,18 @@ ordersRouter.get(
   requireOperator,
   controller.listBatchOrders,
 );
+
+// Operator delivery management (own dispatched harvests only). The bulk
+// route is registered before :id/deliver so the literal segment wins.
+ordersRouter.patch(
+  "/orders/deliver-all",
+  verifyToken,
+  requireOperator,
+  controller.deliverAllOrders,
+);
+ordersRouter.patch(
+  "/orders/:id/deliver",
+  verifyToken,
+  requireOperator,
+  controller.deliverOrder,
+);

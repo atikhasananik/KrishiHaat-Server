@@ -4,7 +4,10 @@ import type { AuthenticatedUser } from "../../types/auth.ts";
 import * as stripePaymentsService from "../payments/payments.stripe.service.ts";
 import * as ordersService from "./orders.service.ts";
 import { toOrderDto } from "./orders.dto.ts";
-import { validateCreateOrder } from "./orders.validation.ts";
+import {
+  validateCreateOrder,
+  validateDeliverAllInput,
+} from "./orders.validation.ts";
 
 function principal(req: Request): AuthenticatedUser {
   return req.user as AuthenticatedUser;
@@ -78,9 +81,32 @@ export async function listBatchOrders(req: Request, res: Response) {
   return sendSuccess(
     res,
     {
+      batchStatus: result.batch.status,
       summary: result.summary,
       orders: result.orders.map(toOrderDto),
     },
     "Batch orders.",
   );
+}
+
+/** Deliver one order of the operator's dispatched harvest (owner only). */
+export async function deliverOrder(req: Request, res: Response) {
+  const order = await ordersService.deliverOrder(
+    principal(req).email,
+    String(req.params.id),
+  );
+  return sendSuccess(res, toOrderDto(order), "Order marked as delivered.");
+}
+
+/** Deliver all eligible orders of one dispatched harvest (owner only). */
+export async function deliverAllOrders(req: Request, res: Response) {
+  const parsed = validateDeliverAllInput(req.body);
+  if (!parsed.ok) {
+    return sendError(res, 400, "Check the delivery details.", parsed.errors);
+  }
+  const result = await ordersService.deliverAllOrders(
+    principal(req).email,
+    parsed.value.batchId,
+  );
+  return sendSuccess(res, result, "Eligible orders marked as delivered.");
 }
