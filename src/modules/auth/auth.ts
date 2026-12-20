@@ -10,6 +10,8 @@ import { isSuperAdminEmail } from "../../types/auth.ts";
  * Owns users/sessions in MongoDB via the native driver adapter; the
  * frontend never touches the database or the secret.
  */
+const googleClientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
+const googleClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
 // Same-origin deployment guard (ADR-009): the browser only ever talks to
 // CLIENT_URL, so Better Auth cookies must belong to that same origin. If
 // BETTER_AUTH_URL points elsewhere, the browser may not send the session
@@ -24,10 +26,15 @@ const originOf = (value?: string) => {
 };
 const authOrigin = originOf(process.env.BETTER_AUTH_URL);
 const clientOrigin = originOf(process.env.CLIENT_URL);
-if (authOrigin && clientOrigin && authOrigin !== clientOrigin) {
+if (
+  process.env.NODE_ENV === "production" &&
+  authOrigin &&
+  clientOrigin &&
+  authOrigin !== clientOrigin
+) {
   console.warn(
     `[auth] BETTER_AUTH_URL (${authOrigin}) differs from CLIENT_URL (${clientOrigin}). ` +
-      "OAuth callbacks and session cookies will land on the wrong origin — set both to the public client origin (ADR-009).",
+      "Production OAuth callbacks and session cookies will land on the wrong origin — set both to the public client origin (ADR-009).",
   );
 }
 
@@ -50,6 +57,19 @@ export const auth = betterAuth({
     enabled: true,
     minPasswordLength: 6,
   },
+  onAPIError: {
+    errorURL: `${process.env.CLIENT_URL ?? "http://localhost:3000"}/login`,
+  },
+  ...(googleClientId && googleClientSecret
+    ? {
+        socialProviders: {
+          google: {
+            clientId: googleClientId,
+            clientSecret: googleClientSecret,
+          },
+        },
+      }
+    : {}),
   plugins: [
     // Challenge 2: short-lived JWTs for the custom REST API. The role
     // claim is advisory only; middlewares reload the user from MongoDB.
