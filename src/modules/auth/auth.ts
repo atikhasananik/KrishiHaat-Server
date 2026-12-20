@@ -12,19 +12,33 @@ import { isSuperAdminEmail } from "../../types/auth.ts";
  */
 const googleClientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
 const googleClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
-// Production frontend and API are different sites (*.vercel.app), so the
-// default SameSite=Lax session cookie is withheld on cross-site XHR.
-// None+Secure lets the browser send it; http (local dev) keeps Lax.
-const isHttpsBaseUrl = process.env.BETTER_AUTH_URL?.startsWith("https://") ?? false;
+// Same-origin deployment guard (ADR-009): the browser only ever talks to
+// CLIENT_URL, so the OAuth redirect_uri and the session cookie must belong to
+// that same origin. If BETTER_AUTH_URL points somewhere else, the callback
+// sets a cookie on a host the app never reads — a silent login loop with no
+// server error to chase. Warn loudly at boot instead.
+const originOf = (value?: string) => {
+  if (!value) return null;
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+};
+const authOrigin = originOf(process.env.BETTER_AUTH_URL);
+const clientOrigin = originOf(process.env.CLIENT_URL);
+if (authOrigin && clientOrigin && authOrigin !== clientOrigin) {
+  console.warn(
+    `[auth] BETTER_AUTH_URL (${authOrigin}) differs from CLIENT_URL (${clientOrigin}). ` +
+      "OAuth callbacks and session cookies will land on the wrong origin — set both to the public client origin (ADR-009).",
+  );
+}
 
 export const auth = betterAuth({
   database: mongodbAdapter(db, { client }),
   baseURL: process.env.BETTER_AUTH_URL,
   basePath: "/api/v1/auth",
   trustedOrigins: [process.env.CLIENT_URL ?? "http://localhost:3000"],
-  advanced: isHttpsBaseUrl
-    ? { defaultCookieAttributes: { sameSite: "none" as const, secure: true } }
-    : undefined,
   // Session snapshot cached in a signed cookie (5 min): get-session is
   // served without a DB hit until expiry, then refreshes from MongoDB.
   // UX-only staleness — API authZ always reloads role/isVerified from DB.
@@ -35,13 +49,12 @@ export const auth = betterAuth({
       maxAge: 300,
     },
   },
-  // OAuth state is verified against the DB verification record (random,
-  // single-use, 10-min expiry) plus PKCE — the signed state cookie check
-  // below is redundant and cross-site browsers drop it between initiation
-  // and callback. Skipping it keeps Google sign-in working on lemon.vercel.app
-  // → tau.vercel.app while keeping all remaining state protections intact.
-  account: {
-    skipStateCookieCheck: true,
+  // OAuth callback failures (a replayed/expired state, a denied consent
+  // screen, an expired code) return the user to the *client* login page
+  // with ?error=<code> instead of stranding them on this API's bare
+  // /error page. A retry from there starts a fresh, single-use state.
+  onAPIError: {
+    errorURL: `${process.env.CLIENT_URL ?? "http://localhost:3000"}/login`,
   },
   emailAndPassword: {
     enabled: true,
