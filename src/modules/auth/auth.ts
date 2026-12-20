@@ -35,6 +35,14 @@ export const auth = betterAuth({
       maxAge: 300,
     },
   },
+  // OAuth state is verified against the DB verification record (random,
+  // single-use, 10-min expiry) plus PKCE — the signed state cookie check
+  // below is redundant and cross-site browsers drop it between initiation
+  // and callback. Skipping it keeps Google sign-in working on lemon.vercel.app
+  // → tau.vercel.app while keeping all remaining state protections intact.
+  account: {
+    skipStateCookieCheck: true,
+  },
   emailAndPassword: {
     enabled: true,
     minPasswordLength: 6,
