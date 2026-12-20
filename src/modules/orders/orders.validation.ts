@@ -12,6 +12,10 @@ export type OrderValidation =
   | { ok: true; value: CreateOrderInput }
   | { ok: false; errors: Record<string, string> };
 
+export type DeliverAllValidation =
+  | { ok: true; value: { batchId: string } }
+  | { ok: false; errors: Record<string, string> };
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -66,4 +70,16 @@ export function validateCreateOrder(body: unknown): OrderValidation {
       deliveryAddress,
     },
   };
+}
+
+/** Bulk delivery scope: exactly one harvest. Ownership is checked in the service. */
+export function validateDeliverAllInput(body: unknown): DeliverAllValidation {
+  if (!isRecord(body)) {
+    return { ok: false, errors: { body: "Expected a JSON object." } };
+  }
+  const batchId = typeof body.batchId === "string" ? body.batchId.trim() : "";
+  if (!batchId) {
+    return { ok: false, errors: { batchId: "A harvest is required." } };
+  }
+  return { ok: true, value: { batchId } };
 }

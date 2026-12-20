@@ -141,3 +141,87 @@ export async function listBatchOrders(operatorEmail: string, batchId: string) {
     orders,
   };
 }
+
+/**
+ * Order states a paid order can be delivered from. `confirmed` is the
+ * normal pre-delivery state; `dispatched` covers legacy orders cascaded
+ * by the old batch-level dispatch before individual delivery existed.
+ */
+const DELIVERABLE_FROM: OrderStatus[] = ["confirmed", "dispatched"];
+
+function isDeliverable(order: { status: OrderStatus; paymentStatus: string }) {
+  return (
+    order.paymentStatus === "paid" &&
+    DELIVERABLE_FROM.includes(order.status)
+  );
+}
+
+/** Load the batch, enforce token ownership and the dispatched prerequisite. */
+async function assertDispatchableOwnBatch(operatorEmail: string, batchId: ObjectId) {
+  const batch = await batchesCollection().findOne({ _id: batchId });
+  if (!batch) throw AppError.notFound("Harvest not found.");
+  if (batch.operatorEmail !== operatorEmail) {
+    throw AppError.forbidden("This harvest belongs to another operator.");
+  }
+  if (batch.status !== "dispatched") {
+    throw AppError.conflict(
+      "Dispatch this harvest before marking orders as delivered.",
+    );
+  }
+  return batch;
+}
+
+/** Deliver exactly one order of the operator's dispatched harvest. */
+export async function deliverOrder(operatorEmail: string, orderId: string) {
+  const order = await ordersCollection().findOne({
+    _id: toObjectId(orderId, "Order"),
+  });
+  if (!order) throw AppError.notFound("Order not found.");
+
+  await assertDispatchableOwnBatch(operatorEmail, order.batchId);
+
+  if (order.status === "delivered") {
+    throw AppError.conflict("This order is already delivered.");
+  }
+  if (!isDeliverable(order)) {
+    throw AppError.conflict("This order is not eligible for delivery.");
+  }
+
+  const updated = await ordersCollection().findOneAndUpdate(
+    {
+      _id: order._id,
+      operatorEmail,
+      paymentStatus: "paid",
+      status: { $in: DELIVERABLE_FROM },
+    },
+    { $set: { status: "delivered" as OrderStatus } },
+    { returnDocument: "after" },
+  );
+  if (!updated) {
+    throw AppError.conflict(
+      "This order changed in the meantime. Refresh and try again.",
+    );
+  }
+  return updated;
+}
+
+/**
+ * Deliver every eligible order of one dispatched harvest (explicit bulk
+ * action, separate from single-order delivery). Scope is the single
+ * batchId — no order IDs are accepted from the client.
+ */
+export async function deliverAllOrders(operatorEmail: string, batchId: string) {
+  const _id = toObjectId(batchId, "Harvest");
+  await assertDispatchableOwnBatch(operatorEmail, _id);
+
+  const result = await ordersCollection().updateMany(
+    {
+      batchId: _id,
+      operatorEmail,
+      paymentStatus: "paid",
+      status: { $in: DELIVERABLE_FROM },
+    },
+    { $set: { status: "delivered" as OrderStatus } },
+  );
+  return { batchId: _id.toString(), updatedCount: result.modifiedCount };
+}

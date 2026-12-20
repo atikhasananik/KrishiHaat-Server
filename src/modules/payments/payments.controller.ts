@@ -40,6 +40,42 @@ export async function getMyPayment(req: Request, res: Response) {
   return sendSuccess(res, toDto(payment), "Payment.");
 }
 
+/**
+ * Post-Checkout verification fallback: the service re-reads the session
+ * from Stripe and finalizes via the webhook path when paid. The public
+ * status maps the internal payment record (VALID→paid, CANCELLED→expired)
+ * and exposes only safe references — no Stripe intent IDs or emails.
+ */
+export async function verifySession(req: Request, res: Response) {
+  const user = req.user as AuthenticatedUser;
+  const sessionId =
+    typeof req.query.session_id === "string" ? req.query.session_id : "";
+  const { payment } = await stripePaymentsService.verifyStripeCheckoutSession(
+    user.email,
+    sessionId,
+  );
+  const status =
+    payment.status === "VALID"
+      ? "paid"
+      : payment.status === "FAILED"
+        ? "failed"
+        : payment.status === "CANCELLED"
+          ? "expired"
+          : "pending";
+  return sendSuccess(
+    res,
+    {
+      status,
+      paymentId: payment._id.toString(),
+      orderId: payment.orderId.toString(),
+      tranId: payment.tranId,
+      amount: payment.amount,
+      currency: payment.currency,
+    },
+    "Payment status.",
+  );
+}
+
 /** Stripe's signature is verified against the raw body in the service. */
 export async function stripeWebhook(req: Request, res: Response) {
   const result = await stripePaymentsService.handleStripeWebhook(

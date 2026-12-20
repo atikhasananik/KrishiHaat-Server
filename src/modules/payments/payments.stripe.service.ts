@@ -34,6 +34,15 @@ function stripeError() {
   return new AppError(502, "Stripe could not prepare this payment. Try again.");
 }
 
+/** Shape of a real Checkout Session ID (`cs_test_…` / `cs_live_…`). */
+export function isCheckoutSessionId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 200 &&
+    /^cs_(test|live)_[A-Za-z0-9_]+$/.test(value)
+  );
+}
+
 function paymentObjectId(value: unknown): ObjectId | null {
   if (typeof value !== "string" || !/^[0-9a-fA-F]{24}$/.test(value)) {
     return null;
@@ -184,8 +193,20 @@ async function settleStripeSession(
   if (!paymentId) return;
 
   const payment = await findStripePayment(paymentId);
-  if (!payment || !sessionMatchesPayment(checkout, payment)) return;
+  if (!payment || !sessionMatchesPayment(checkout, payment)) {
+    console.warn("[payments] Stripe session finalize skipped", {
+      reason: !payment ? "payment_not_found" : "session_mismatch",
+      sessionId: checkout.id,
+      paymentId: paymentId.toString(),
+    });
+    return;
+  }
   if (checkout.payment_status !== "paid") {
+    console.info("[payments] Stripe session not paid yet", {
+      sessionId: checkout.id,
+      paymentId: paymentId.toString(),
+      paymentStatus: checkout.payment_status,
+    });
     await recordStripeEvent(paymentId, eventId, {
       stripeCheckoutSessionId: checkout.id,
       stripePaymentIntentId: paymentIntentId(checkout.payment_intent),
@@ -201,6 +222,10 @@ async function settleStripeSession(
     checkout.currency !== STRIPE_CURRENCY ||
     payment.currency.toLowerCase() !== STRIPE_CURRENCY
   ) {
+    console.error("[payments] Stripe amount/currency mismatch", {
+      sessionId: checkout.id,
+      paymentId: paymentId.toString(),
+    });
     await flagStripeReview(paymentId, eventId, "amount_or_currency_mismatch");
     return;
   }
@@ -244,6 +269,11 @@ async function settleStripeSession(
       }
 
       if (currentPayment.status === "VALID") {
+        console.info("[payments] Stripe payment already finalized; ignoring duplicate", {
+          sessionId: checkout.id,
+          paymentId: paymentId.toString(),
+          eventId,
+        });
         await payments.updateOne(
           { _id: paymentId },
           {
@@ -335,6 +365,12 @@ async function settleStripeSession(
       if (orderResult.modifiedCount !== 1) {
         throw AppError.conflict("Order payment state changed during processing.");
       }
+      console.info("[payments] Stripe payment finalized", {
+        sessionId: checkout.id,
+        paymentId: paymentId.toString(),
+        orderId: order._id.toString(),
+        outcome: stock ? "paid" : "refund_pending",
+      });
     });
   } finally {
     await session.endSession();
@@ -501,6 +537,88 @@ export async function createStripeCheckoutSession(
   };
 }
 
+/**
+ * Server-side verification fallback for the post-Checkout success page.
+ *
+ * Retrieves the session from Stripe with the server secret key, resolves
+ * the owning payment, enforces buyer ownership, and — when Stripe reports
+ * `paid` — runs the exact same idempotent finalizer as the webhook
+ * (`settleStripeSession` with a synthetic `verify:{sessionId}` event ID,
+ * so repeated calls and a later real webhook cannot double-apply).
+ * An expired session runs the existing terminal-cancel finalizer; any
+ * other unpaid state changes nothing and reports the record as-is.
+ */
+export async function verifyStripeCheckoutSession(
+  buyerEmail: string,
+  sessionId: unknown,
+) {
+  if (!isCheckoutSessionId(sessionId)) {
+    throw AppError.notFound("Payment session not found.");
+  }
+
+  const stripe = getStripeClient();
+  let checkout: Stripe.Checkout.Session;
+  try {
+    checkout = await stripe.checkout.sessions.retrieve(sessionId);
+  } catch (error) {
+    const stripeErr = error as { type?: string; code?: string };
+    if (
+      stripeErr.type === "invalid_request_error" ||
+      stripeErr.code === "resource_missing"
+    ) {
+      throw AppError.notFound("Payment session not found.");
+    }
+    throw new AppError(502, "Stripe could not verify this payment. Try again.");
+  }
+
+  let payment = await paymentsCollection().findOne({
+    stripeCheckoutSessionId: sessionId,
+    provider: "stripe",
+  });
+  if (!payment) {
+    const paymentId = paymentIdFromMetadata(checkout.metadata);
+    if (paymentId) payment = await findStripePayment(paymentId);
+  }
+  if (!payment || payment.buyerEmail !== buyerEmail) {
+    console.warn("[payments] verify-session: payment not found for buyer", {
+      sessionId,
+    });
+    throw AppError.notFound("Payment session not found.");
+  }
+  if (!sessionMatchesPayment(checkout, payment)) {
+    console.warn("[payments] verify-session: session/payment mismatch", {
+      sessionId,
+      paymentId: payment._id.toString(),
+    });
+    throw AppError.notFound("Payment session not found.");
+  }
+
+  if (checkout.payment_status === "paid") {
+    await settleStripeSession(`verify:${checkout.id}`, checkout);
+  } else if (checkout.status === "expired") {
+    await finishStripeSessionEvent(
+      `verify-expired:${checkout.id}`,
+      checkout,
+      "CANCELLED",
+    );
+  }
+
+  const finalPayment = await findStripePayment(payment._id);
+  if (!finalPayment) throw AppError.notFound("Payment session not found.");
+  const order = await ordersCollection().findOne({
+    _id: finalPayment.orderId,
+  });
+  if (!order) throw AppError.notFound("Order not found.");
+
+  console.info("[payments] verify-session result", {
+    sessionId,
+    paymentId: finalPayment._id.toString(),
+    stripePaymentStatus: checkout.payment_status,
+    paymentStatus: finalPayment.status,
+  });
+  return { payment: finalPayment, order };
+}
+
 export async function handleStripeWebhook(
   rawBody: Buffer,
   signature: string | undefined,
@@ -517,6 +635,11 @@ export async function handleStripeWebhook(
   } catch {
     throw AppError.badRequest("Invalid Stripe webhook signature.");
   }
+
+  console.info("[payments] Stripe webhook received", {
+    eventId: event.id,
+    type: event.type,
+  });
 
   switch (event.type) {
     case "checkout.session.completed":

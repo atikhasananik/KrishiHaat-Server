@@ -115,7 +115,7 @@ export async function transitionBatchStatus(req: Request, res: Response) {
   );
   return sendSuccess(
     res,
-    { batch: toDto(result.batch), cascadedOrders: result.cascadedOrders },
+    { batch: toDto(result.batch) },
     "Harvest status updated.",
   );
 }
