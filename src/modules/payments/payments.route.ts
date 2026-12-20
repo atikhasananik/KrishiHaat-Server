@@ -11,6 +11,13 @@ export const paymentsRouter = Router();
 
 // Buyer history + operator receipts + admin audit
 paymentsRouter.get("/payments/my", verifyToken, requireUser, controller.listMyPayments);
+// Must precede /payments/:paymentId so "verify-session" is not captured as an ID.
+paymentsRouter.get(
+  "/payments/verify-session",
+  verifyToken,
+  requireUser,
+  controller.verifySession,
+);
 paymentsRouter.get(
   "/payments/:paymentId",
   verifyToken,

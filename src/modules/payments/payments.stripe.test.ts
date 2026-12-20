@@ -16,6 +16,17 @@ test("BDT amounts are converted to Stripe minor units without accepting fraction
   assert.throws(() => stripeService.stripeAmountInMinorUnits(1.001));
 });
 
+test("checkout session IDs are shape-validated before any Stripe call", () => {
+  assert.equal(stripeService.isCheckoutSessionId("cs_test_a1B2c3"), true);
+  assert.equal(stripeService.isCheckoutSessionId("cs_live_a1B2c3"), true);
+  assert.equal(stripeService.isCheckoutSessionId(""), false);
+  assert.equal(stripeService.isCheckoutSessionId("cs_test_"), false);
+  assert.equal(stripeService.isCheckoutSessionId("pi_123"), false);
+  assert.equal(stripeService.isCheckoutSessionId("cs_test_has space"), false);
+  assert.equal(stripeService.isCheckoutSessionId(undefined), false);
+  assert.equal(stripeService.isCheckoutSessionId(42), false);
+});
+
 test("webhook processing verifies the raw-body signature", async () => {
   const payload = JSON.stringify({
     id: "evt_unit_test",
