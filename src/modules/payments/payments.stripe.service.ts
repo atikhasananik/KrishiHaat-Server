@@ -307,6 +307,7 @@ async function settleStripeSession(
             status: "VALID",
             stripeCheckoutSessionId: checkout.id,
             stripePaymentIntentId: paymentIntentId(checkout.payment_intent),
+            paidAt: new Date(),
             updatedAt: new Date(),
           },
           $addToSet: { stripeEventIds: eventId },

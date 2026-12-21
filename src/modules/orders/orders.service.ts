@@ -2,6 +2,7 @@ import { ObjectId } from "mongodb";
 import type { AuthenticatedUser } from "../../types/auth.ts";
 import { AppError } from "../../utils/app-error.ts";
 import { batchesCollection } from "../batches/batches.model.ts";
+import { paymentsCollection } from "../payments/payments.model.ts";
 import { getReviewedOrderIds } from "../reviews/reviews.service.ts";
 import {
   generateTranId,
@@ -10,6 +11,7 @@ import {
   type OrderStatus,
 } from "./orders.model.ts";
 import type { CreateOrderInput } from "./orders.validation.ts";
+import { toReceiptDto } from "./orders.dto.ts";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 const PAID_STATUSES: OrderStatus[] = ["confirmed", "dispatched", "delivered"];
@@ -110,6 +112,46 @@ export async function getMyOrder(buyerEmail: string, id: string) {
   });
   if (!order) throw AppError.notFound("Order not found.");
   return order;
+}
+
+/** Retrieve the payment receipt for one own, paid order.
+ *
+ * Eligibility is proven only from trusted backend records: the order must be
+ * owned by the buyer, paid, and linked to a VALID Stripe payment whose
+ * tranId/amount/currency match the stored order snapshot. Anything else is
+ * rejected — a frontend-supplied status is never trusted.
+ */
+export async function getOrderReceipt(buyerEmail: string, orderId: string) {
+  const order = await getMyOrder(buyerEmail, orderId);
+  if (order.paymentStatus !== "paid") {
+    throw AppError.conflict("This order hasn't been paid yet.");
+  }
+
+  const payment = await paymentsCollection().findOne({
+    orderId: order._id,
+    provider: "stripe",
+    buyerEmail,
+  });
+  if (!payment) {
+    throw AppError.conflict("No confirmed payment record found for this order.");
+  }
+  if (payment.status !== "VALID") {
+    throw AppError.conflict("This order hasn't been paid yet.");
+  }
+  if (payment.tranId !== order.tranId) {
+    throw AppError.conflict("The payment record doesn't match this order.");
+  }
+  if (roundMoney(payment.amount) !== roundMoney(order.totalAmount)) {
+    throw AppError.conflict("The payment amount doesn't match this order.");
+  }
+  if (payment.currency.toLowerCase() !== "bdt") {
+    throw AppError.conflict("The payment currency isn't supported.");
+  }
+  if (payment.stripeReviewRequired) {
+    throw AppError.conflict("This payment is awaiting review — no receipt yet.");
+  }
+
+  return toReceiptDto(order, payment);
 }
 
 /** Pending order owned by the buyer — used before (re-)initiating payment. */

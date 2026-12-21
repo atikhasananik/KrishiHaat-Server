@@ -8,7 +8,6 @@ import {
   validateCreateOrder,
   validateDeliverAllInput,
 } from "./orders.validation.ts";
-
 function principal(req: Request): AuthenticatedUser {
   return req.user as AuthenticatedUser;
 }
@@ -70,6 +69,14 @@ export async function getMyOrder(req: Request, res: Response) {
     String(req.params.id),
   );
   return sendSuccess(res, toOrderDto(order), "Order.");
+}
+
+/** Retrieve the payment receipt for one own, paid order. */
+export async function getOrderReceipt(req: Request, res: Response) {
+  const user = principal(req);
+  const orderId = String(req.params.orderId);
+  const receipt = await ordersService.getOrderReceipt(user.email, orderId);
+  return sendSuccess(res, receipt, "Payment receipt.");
 }
 
 /** Operator buyer list for one batch (owner only). */
