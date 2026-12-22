@@ -1,6 +1,11 @@
 import type { ObjectId } from "mongodb";
 import { db } from "../../config/db.ts";
-import type { AiBatchResult, AiChatMessage, AiIntent } from "./ai.interface.ts";
+import type {
+  AiBatchResult,
+  AiChatMessage,
+  AiCropResult,
+  AiIntent,
+} from "./ai.interface.ts";
 
 /**
  * `ai_conversations` collection (ADR-007: the one sanctioned addition beyond
@@ -13,6 +18,9 @@ export interface StoredAiMessage extends AiChatMessage {
   createdAt: Date;
   intent?: AiIntent;
   batches?: AiBatchResult[];
+  crops?: AiCropResult[];
+  suggestions?: string[];
+  totalAvailableKg?: number;
 }
 
 export interface AiConversationDocument {

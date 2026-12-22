@@ -461,7 +461,7 @@ Payment record statuses: `PENDING`, `VALID`, `FAILED`, `CANCELLED`. The provider
 
 | Method | Endpoint | Access | Request / behavior |
 |---|---|---|---|
-| `POST` | `/ai/chat` | Buyer or Operator | Body: `{ conversationId, messages }`. `conversationId` is required and max 64 chars; `messages` has 1–50 items; each item has only `role` (`user`/`assistant`) and non-empty `content` (max 2000 chars); the last message must be from `user`. Rate-limited to 20 requests/min/IP. Returns `{ reply, intent, batches }`. |
+| `POST` | `/ai/chat` | Buyer or Operator | Body: `{ conversationId, messages }`. `conversationId` is required and max 64 chars; `messages` has 1–50 items; each item has only `role` (`user`/`assistant`) and non-empty `content` (max 2000 chars); the last message must be from `user`. Rate-limited to 20 requests/min/IP. Returns `{ reply, intent, batches, crops?, suggestions?, totalAvailableKg? }`. |
 | `GET` | `/ai/conversations` | Buyer or Operator | Own saved conversations, newest first, capped at 20. |
 | `GET` | `/ai/conversations/:id` | Buyer or Operator | One own conversation; `404` if missing or owned by another account. |
 | `DELETE` | `/ai/conversations/:id` | Buyer or Operator | Deletes one own conversation; returns `{ deleted: true }` or `404`. |
@@ -539,7 +539,7 @@ Example review response (`201`):
 
 ### What it does
 
-Krishi AI answers farming questions in English or Bangla and searches live KrishiHaat inventory for marketplace requests. A deterministic server parser recognizes stored product names, existing categories, canonical districts, price bounds, and a requested current month; Bengali product names match only when they exist in batch data. Search results must be `status: "open"` with `availableKg > 0`, and are capped at five. The assistant does not search users, orders, or payments.
+Krishi AI answers farming questions in English or Bangla and searches live KrishiHaat inventory for marketplace requests. A deterministic server parser resolves intents (`product_search`, `crop_search`, `farm_search`, `marketplace_discovery`, `general_agriculture`, `platform_help`, `general_conversation`, `identity`, `unclear`), stored product names and titles, Bengali product/district/category aliases, safe spelling correction for crop names, canonical districts, price bounds, available-quantity filters, sort preferences (cheapest/most expensive/highest quantity), quantity questions (summed `totalAvailableKg` across all matches), farm questions (matching `farmName`), a requested current month, and elliptical follow-ups inheriting criteria from earlier in the conversation. Identity, conversation, platform-help and unclear turns are answered by Groq without a DB query (deterministic fallbacks only if Groq fails); marketplace intents query MongoDB first and Groq answers from those records. Search results must be `status: "open"` with `availableKg > 0`, and are capped at five. The assistant does not search users, orders, or payments.
 
 ### How it uses Groq
 
@@ -611,7 +611,7 @@ Successful marketplace response:
 }
 ```
 
-For general questions, `intent` is `general_agriculture` and `batches` is empty. A no-match product response is still `200` with an honest `reply` and an empty array. Errors use the standard envelope: `401` missing/invalid login, `403` wrong account type (admin), `400` invalid request, `429` rate limited, `503` live MongoDB search unavailable, `502` general-answer Groq failure.
+For general questions, `intent` is `general_agriculture` and `batches` is empty; greetings return `general_conversation` and platform how-to questions return `platform_help` (both deterministic, no DB/Groq call). `crop_search` returns live crop summaries in `crops`; quantity questions include `totalAvailableKg`; no-match responses include `suggestions`. A product match still returns real batches with a deterministic record-grounded fallback if Groq fails or quotes prices outside the retrieved records. A no-match product response is still `200` with an honest `reply` and an empty array. Errors use the standard envelope: `401` missing/invalid login, `403` wrong account type (admin), `400` invalid request, `429` rate limited, `503` live MongoDB search unavailable, `502` general-answer Groq failure.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/ai/chat \

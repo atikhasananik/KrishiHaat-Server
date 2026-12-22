@@ -17,6 +17,11 @@ function toConversationDto(doc: AiConversationDocument) {
       createdAt: m.createdAt.toISOString(),
       ...(m.intent ? { intent: m.intent } : {}),
       ...(m.batches ? { batches: m.batches } : {}),
+      ...(m.crops ? { crops: m.crops } : {}),
+      ...(m.suggestions ? { suggestions: m.suggestions } : {}),
+      ...(m.totalAvailableKg !== undefined
+        ? { totalAvailableKg: m.totalAvailableKg }
+        : {}),
     })),
   };
 }
@@ -54,6 +59,9 @@ export async function chatWithAi(req: Request, res: Response) {
       reply: response.reply,
       intent: response.intent,
       batches: response.batches,
+      crops: response.crops,
+      suggestions: response.suggestions,
+      totalAvailableKg: response.totalAvailableKg,
     });
   } catch (error) {
     console.warn("[ai] could not persist conversation:", error instanceof Error ? error.message : error);
