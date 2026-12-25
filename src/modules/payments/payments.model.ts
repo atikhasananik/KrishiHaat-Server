@@ -22,6 +22,7 @@ export interface PaymentDocument {
   stripeSessionExpiresAt?: Date;
   stripeReviewRequired?: boolean;
   stripeReviewReason?: string;
+  paidAt?: Date;
   buyerEmail: string;
   operatorEmail: string;
   cropName: string;

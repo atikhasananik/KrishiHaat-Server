@@ -39,8 +39,24 @@ export interface AiBatchResult {
   soldOut: false;
 }
 
+/** One crop with live open-batch availability (crop_search answers). */
+export interface AiCropResult {
+  name: string;
+  category: CropCategory;
+  image: string;
+  batchCount: number;
+  totalAvailableKg: number;
+  cheapestPricePerKg: number;
+}
+
 export interface AiChatResponse {
   reply: string;
   intent: AiIntent;
   batches: AiBatchResult[];
+  /** Present for crop_search answers only. */
+  crops?: AiCropResult[];
+  /** Clickable follow-up prompts (mainly no-match answers). */
+  suggestions?: string[];
+  /** Summed availableKg across all matches, for quantity questions. */
+  totalAvailableKg?: number;
 }

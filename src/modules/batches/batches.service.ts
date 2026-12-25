@@ -9,6 +9,12 @@ import {
 } from "./batches.model.ts";
 import type { CreateBatchInput } from "./batches.validation.ts";
 import type { OperatorBatchQuery } from "./batches.validation.ts";
+import {
+  notifyBestEffort,
+  notifyEvent,
+  resolveRecipientByEmail,
+  type NotificationRecipient,
+} from "../notifications/notifications.service.ts";
 import { ordersCollection } from "../orders/orders.model.ts";
 import { getFarmRatings } from "../reviews/reviews.service.ts";
 import { DISTRICTS } from "../../constants/districts.ts";
@@ -22,6 +28,19 @@ function toObjectId(id: string, label = "Harvest"): ObjectId {
 
 function escapeRegex(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Public batch representation; soldKg/soldOut are derived, never stored. */
+export function toBatchDto(batch: WithId<BatchDocument>) {
+  return {
+    ...batch,
+    _id: batch._id.toString(),
+    cropId: batch.cropId.toString(),
+    harvestDate: batch.harvestDate.toISOString(),
+    createdAt: batch.createdAt.toISOString(),
+    soldKg: batch.totalKg - batch.availableKg,
+    soldOut: batch.status === "open" && batch.availableKg === 0,
+  };
 }
 
 /** Delete guard: any confirmed fulfilment-stage order blocks deletion. */
@@ -99,7 +118,22 @@ export interface AiBatchSearchCriteria {
   minPricePerKg?: PriceBound;
   maxPricePerKg?: PriceBound;
   harvestDateRange?: { from: Date; before: Date };
-  sortBy: "price" | "harvest";
+  /** Quantity filter, e.g. "at least 500 kg available". */
+  availableKg?: PriceBound;
+  sortBy: "price" | "price-desc" | "harvest" | "quantity";
+  /** Farm questions also match `farmName` (snapshot), not just title/crop. */
+  matchFarmName?: boolean;
+  /** "How much X is available?" needs a summed availableKg, not just top-5. */
+  quantityQuestion?: boolean;
+}
+
+export interface AiCropSummary {
+  name: string;
+  category: CropCategory;
+  image: string;
+  batchCount: number;
+  totalAvailableKg: number;
+  cheapestPricePerKg: number;
 }
 
 async function attachFarmRatings<T extends { operatorEmail: string }>(
@@ -181,7 +215,12 @@ export function buildAiBatchFilter(
 ): Filter<BatchDocument> {
   const match: Filter<BatchDocument> = {
     status: "open",
-    availableKg: { $gt: 0 },
+    availableKg: criteria.availableKg
+      ? {
+          [criteria.availableKg.inclusive ? "$gte" : "$gt"]:
+            criteria.availableKg.value,
+        }
+      : { $gt: 0 },
   };
   if (criteria.category) match.category = criteria.category;
   if (criteria.district) {
@@ -219,7 +258,9 @@ export function buildAiBatchFilter(
     match.$and = terms.map((term) => {
       const rx = new RegExp(escapeRegex(term), "i");
       return {
-        $or: [{ title: rx }, { cropName: rx }],
+        $or: criteria.matchFarmName
+          ? [{ title: rx }, { cropName: rx }, { farmName: rx }]
+          : [{ title: rx }, { cropName: rx }],
       };
     });
   }
@@ -233,13 +274,84 @@ export async function searchAvailableBatchesForAi(
   const sort: Sort =
     criteria.sortBy === "price"
       ? { pricePerKg: 1, harvestDate: 1, _id: 1 }
-      : { harvestDate: 1, _id: 1 };
+      : criteria.sortBy === "price-desc"
+        ? { pricePerKg: -1, harvestDate: 1, _id: 1 }
+        : criteria.sortBy === "quantity"
+          ? { availableKg: -1, pricePerKg: 1, _id: 1 }
+          : { harvestDate: 1, _id: 1 };
   const batches = await batchesCollection()
     .find(filter)
     .sort(sort)
     .limit(AI_BATCH_SEARCH_LIMIT)
     .toArray();
   return attachFarmRatings(batches);
+}
+
+/** Totals across ALL matches (not just the returned top-5) for quantity questions. */
+export async function summarizeAvailableBatchesForAi(
+  criteria: AiBatchSearchCriteria,
+): Promise<{ batchCount: number; totalAvailableKg: number }> {
+  const [row] = await batchesCollection()
+    .aggregate<{ batchCount: number; totalAvailableKg: number }>([
+      { $match: buildAiBatchFilter(criteria) },
+      {
+        $group: {
+          _id: null,
+          batchCount: { $sum: 1 },
+          totalAvailableKg: { $sum: "$availableKg" },
+        },
+      },
+    ])
+    .toArray();
+  return {
+    batchCount: row?.batchCount ?? 0,
+    totalAvailableKg: row?.totalAvailableKg ?? 0,
+  };
+}
+
+/**
+ * Crops that actually have open, in-stock batches (optionally scoped by
+ * category/district), grouped from batch snapshots — the same source the
+ * public catalogue cards use. One aggregation, no per-crop queries.
+ */
+export async function listAvailableCropsForAi(
+  criteria?: Partial<AiBatchSearchCriteria>,
+): Promise<AiCropSummary[]> {
+  const filter = buildAiBatchFilter({
+    terms: [],
+    ...(criteria?.category ? { category: criteria.category } : {}),
+    ...(criteria?.district ? { district: criteria.district } : {}),
+    sortBy: "harvest",
+  });
+  const rows = await batchesCollection()
+    .aggregate<{
+      _id: { cropName: string; category: CropCategory };
+      image: string;
+      batchCount: number;
+      totalAvailableKg: number;
+      cheapestPricePerKg: number;
+    }>([
+      { $match: filter },
+      {
+        $group: {
+          _id: { cropName: "$cropName", category: "$category" },
+          image: { $first: "$image" },
+          batchCount: { $sum: 1 },
+          totalAvailableKg: { $sum: "$availableKg" },
+          cheapestPricePerKg: { $min: "$pricePerKg" },
+        },
+      },
+      { $sort: { "_id.cropName": 1 } },
+    ])
+    .toArray();
+  return rows.map((row) => ({
+    name: row._id.cropName,
+    category: row._id.category,
+    image: row.image,
+    batchCount: row.batchCount,
+    totalAvailableKg: row.totalAvailableKg,
+    cheapestPricePerKg: row.cheapestPricePerKg,
+  }));
 }
 
 export async function getBatchById(id: string) {
@@ -447,20 +559,26 @@ export async function transitionBatchStatus(
     );
   }
 
+  // Snapshot the dispatchable orders (buyer emails) up front when this
+  // transition is a dispatch, so buyers can be notified after success.
+  let dispatchBuyerEmails: string[] = [];
   if (nextStatus === "dispatched") {
     // Backend gate (the UI mirror is not sufficient): an empty harvest —
     // no paid, undelivered orders — can never be dispatched.
-    const eligible = await ordersCollection().countDocuments(
-      {
-        batchId: _id,
-        paymentStatus: "paid",
-        status: { $in: ["confirmed", "dispatched"] },
-      },
-      { limit: 1 },
-    );
-    if (eligible === 0) {
+    const eligible = await ordersCollection()
+      .find(
+        {
+          batchId: _id,
+          paymentStatus: "paid",
+          status: { $in: ["confirmed", "dispatched"] },
+        },
+        { projection: { buyerEmail: 1 } },
+      )
+      .toArray();
+    if (eligible.length === 0) {
       throw AppError.conflict("No orders available for dispatch.");
     }
+    dispatchBuyerEmails = eligible.map((order) => order.buyerEmail);
   }
 
   const updated = await batchesCollection().findOneAndUpdate(
@@ -472,6 +590,29 @@ export async function transitionBatchStatus(
     throw AppError.conflict(
       "This harvest changed in the meantime. Refresh and try again.",
     );
+  }
+
+  if (nextStatus === "dispatched" && dispatchBuyerEmails.length > 0) {
+    // One notification per affected buyer (batch-level dispatch), plus
+    // every admin. Post-success only; failure never undoes the dispatch.
+    await notifyBestEffort("batch dispatched", async () => {
+      const recipients: NotificationRecipient[] = [];
+      for (const email of new Set(dispatchBuyerEmails)) {
+        const buyer = await resolveRecipientByEmail(email);
+        if (buyer) {
+          recipients.push({ ...buyer, link: "/dashboard/user/orders" });
+        }
+      }
+      await notifyEvent({
+        type: "ORDER_DISPATCHED",
+        entityType: "batch",
+        entityId: _id,
+        title: "Order dispatched",
+        message: `Your order from ${existing.farmName} has been dispatched.`,
+        extraRecipients: recipients,
+        adminLink: "/dashboard/admin/transactions",
+      });
+    });
   }
 
   if (nextStatus === "cancelled") {

@@ -32,6 +32,33 @@ test("AI batch filters apply category, district, price, and month constraints", 
   assert.deepEqual(filter.harvestDate, { $gte: from, $lt: before });
 });
 
+test("farm questions also match farmName", () => {
+  const filter = buildAiBatchFilter({
+    terms: ["green valley"],
+    matchFarmName: true,
+    sortBy: "harvest",
+  });
+  const fields = filter.$and?.[0]?.$or ?? [];
+  assert.equal(fields.length, 3);
+  assert.ok("farmName" in fields[2]!);
+});
+
+test("quantity filters constrain availableKg beyond the in-stock check", () => {
+  const inclusive = buildAiBatchFilter({
+    terms: ["mango"],
+    availableKg: { value: 500, inclusive: true },
+    sortBy: "quantity",
+  });
+  assert.deepEqual(inclusive.availableKg, { $gte: 500 });
+
+  const exclusive = buildAiBatchFilter({
+    terms: [],
+    availableKg: { value: 100, inclusive: false },
+    sortBy: "quantity",
+  });
+  assert.deepEqual(exclusive.availableKg, { $gt: 100 });
+});
+
 test("AI search escapes user-controlled product text before building regexes", () => {
   const filter = buildAiBatchFilter({
     terms: ["mango.*"],

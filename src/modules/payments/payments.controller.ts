@@ -22,6 +22,7 @@ function toDto(payment: WithId<PaymentDocument>) {
     stripePaymentIntentId: payment.stripePaymentIntentId,
     stripeReviewRequired: payment.stripeReviewRequired,
     stripeReviewReason: payment.stripeReviewReason,
+    paidAt: payment.paidAt?.toISOString(),
     buyerEmail: payment.buyerEmail,
     operatorEmail: payment.operatorEmail,
     cropName: payment.cropName,

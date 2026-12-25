@@ -12,6 +12,7 @@ export const ordersRouter = Router();
 ordersRouter.post("/orders", verifyToken, requireUser, controller.createOrder);
 ordersRouter.get("/orders/my", verifyToken, requireUser, controller.listMyOrders);
 ordersRouter.get("/orders/:id", verifyToken, requireUser, controller.getMyOrder);
+ordersRouter.get("/orders/:orderId/receipt", verifyToken, requireUser, controller.getOrderReceipt);
 ordersRouter.post("/orders/:id/pay", verifyToken, requireUser, controller.payOrder);
 
 // Operator buyer list for one batch

@@ -2,6 +2,11 @@ import { ObjectId } from "mongodb";
 import type { AuthenticatedUser } from "../../types/auth.ts";
 import { AppError } from "../../utils/app-error.ts";
 import { batchesCollection } from "../batches/batches.model.ts";
+import {
+  notifyBestEffort,
+  notifyEvent,
+} from "../notifications/notifications.service.ts";
+import { paymentsCollection } from "../payments/payments.model.ts";
 import { getReviewedOrderIds } from "../reviews/reviews.service.ts";
 import {
   generateTranId,
@@ -10,6 +15,7 @@ import {
   type OrderStatus,
 } from "./orders.model.ts";
 import type { CreateOrderInput } from "./orders.validation.ts";
+import { toReceiptDto } from "./orders.dto.ts";
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 const PAID_STATUSES: OrderStatus[] = ["confirmed", "dispatched", "delivered"];
@@ -77,6 +83,20 @@ export async function createOrder(
   };
 
   const result = await ordersCollection().insertOne(document);
+
+  // Post-success side effect only: never fail a created order.
+  await notifyBestEffort("order placed", () =>
+    notifyEvent({
+      type: "ORDER_PLACED",
+      entityType: "order",
+      entityId: result.insertedId,
+      title: "New order received",
+      message: `${buyer.name} ordered ${input.quantityKg} kg of ${batch.cropName}.`,
+      primaryEmail: batch.operatorEmail,
+      primaryLink: `/dashboard/operator/my-batches/${batch._id}`,
+      adminLink: "/dashboard/admin/transactions",
+    }),
+  );
   return { ...document, _id: result.insertedId };
 }
 
@@ -110,6 +130,46 @@ export async function getMyOrder(buyerEmail: string, id: string) {
   });
   if (!order) throw AppError.notFound("Order not found.");
   return order;
+}
+
+/** Retrieve the payment receipt for one own, paid order.
+ *
+ * Eligibility is proven only from trusted backend records: the order must be
+ * owned by the buyer, paid, and linked to a VALID Stripe payment whose
+ * tranId/amount/currency match the stored order snapshot. Anything else is
+ * rejected — a frontend-supplied status is never trusted.
+ */
+export async function getOrderReceipt(buyerEmail: string, orderId: string) {
+  const order = await getMyOrder(buyerEmail, orderId);
+  if (order.paymentStatus !== "paid") {
+    throw AppError.conflict("This order hasn't been paid yet.");
+  }
+
+  const payment = await paymentsCollection().findOne({
+    orderId: order._id,
+    provider: "stripe",
+    buyerEmail,
+  });
+  if (!payment) {
+    throw AppError.conflict("No confirmed payment record found for this order.");
+  }
+  if (payment.status !== "VALID") {
+    throw AppError.conflict("This order hasn't been paid yet.");
+  }
+  if (payment.tranId !== order.tranId) {
+    throw AppError.conflict("The payment record doesn't match this order.");
+  }
+  if (roundMoney(payment.amount) !== roundMoney(order.totalAmount)) {
+    throw AppError.conflict("The payment amount doesn't match this order.");
+  }
+  if (payment.currency.toLowerCase() !== "bdt") {
+    throw AppError.conflict("The payment currency isn't supported.");
+  }
+  if (payment.stripeReviewRequired) {
+    throw AppError.conflict("This payment is awaiting review — no receipt yet.");
+  }
+
+  return toReceiptDto(order, payment);
 }
 
 /** Pending order owned by the buyer — used before (re-)initiating payment. */
@@ -210,6 +270,19 @@ export async function deliverOrder(operatorEmail: string, orderId: string) {
       "This order changed in the meantime. Refresh and try again.",
     );
   }
+
+  await notifyBestEffort("order delivered", () =>
+    notifyEvent({
+      type: "ORDER_DELIVERED",
+      entityType: "order",
+      entityId: updated._id,
+      title: "Order delivered",
+      message: `Your order for ${updated.quantityKg} kg of ${updated.cropName} has been delivered.`,
+      primaryEmail: updated.buyerEmail,
+      primaryLink: "/dashboard/user/orders",
+      adminLink: "/dashboard/admin/transactions",
+    }),
+  );
   return updated;
 }
 
@@ -222,6 +295,20 @@ export async function deliverAllOrders(operatorEmail: string, batchId: string) {
   const _id = toObjectId(batchId, "Harvest");
   await assertDispatchableOwnBatch(operatorEmail, _id);
 
+  // Snapshot eligible orders first so each buyer can be notified after
+  // the bulk update succeeds (updateMany returns no documents).
+  const eligible = await ordersCollection()
+    .find(
+      {
+        batchId: _id,
+        operatorEmail,
+        paymentStatus: "paid",
+        status: { $in: DELIVERABLE_FROM },
+      },
+      { projection: { _id: 1, buyerEmail: 1, cropName: 1, quantityKg: 1 } },
+    )
+    .toArray();
+
   const result = await ordersCollection().updateMany(
     {
       batchId: _id,
@@ -231,5 +318,22 @@ export async function deliverAllOrders(operatorEmail: string, batchId: string) {
     },
     { $set: { status: "delivered" as OrderStatus } },
   );
+
+  if (result.modifiedCount > 0) {
+    await notifyBestEffort("orders delivered (bulk)", async () => {
+      for (const order of eligible) {
+        await notifyEvent({
+          type: "ORDER_DELIVERED",
+          entityType: "order",
+          entityId: order._id,
+          title: "Order delivered",
+          message: `Your order for ${order.quantityKg} kg of ${order.cropName} has been delivered.`,
+          primaryEmail: order.buyerEmail,
+          primaryLink: "/dashboard/user/orders",
+          adminLink: "/dashboard/admin/transactions",
+        });
+      }
+    });
+  }
   return { batchId: _id.toString(), updatedCount: result.modifiedCount };
 }

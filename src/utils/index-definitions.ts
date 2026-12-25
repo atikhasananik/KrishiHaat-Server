@@ -93,6 +93,41 @@ export const INDEX_DEFINITIONS: readonly IndexDefinition[] = [
   { collection: "batches", key: { status: 1, district: 1, createdAt: -1 } },
   { collection: "batches", key: { status: 1, pricePerKg: 1 } },
   {
+    collection: "notifications",
+    key: { recipientId: 1, createdAt: -1, _id: -1 },
+    options: { name: "notifications_recipient_created_idx" },
+  },
+  {
+    collection: "notifications",
+    key: { recipientId: 1, isRead: 1, createdAt: -1, _id: -1 },
+    options: { name: "notifications_recipient_unread_idx" },
+  },
+  {
+    collection: "notifications",
+    key: { dedupeKey: 1 },
+    options: { unique: true, name: "unique_notification_dedupe_key" },
+  },
+  {
+    collection: "notifications",
+    key: { recipientRole: 1, createdAt: -1, _id: -1 },
+    options: { name: "notifications_role_created_idx" },
+  },
+  {
+    collection: "notifications",
+    key: { createdAt: -1, _id: -1 },
+    options: { name: "notifications_created_idx" },
+  },
+  {
+    collection: "wishlists",
+    key: { userId: 1, batchId: 1 },
+    options: { unique: true, name: "unique_user_batch_wishlist" },
+  },
+  {
+    collection: "wishlists",
+    key: { userId: 1, createdAt: -1, _id: -1 },
+    options: { name: "wishlists_user_created_idx" },
+  },
+  {
     collection: "ai_conversations",
     key: { userEmail: 1, conversationId: 1 },
     options: { unique: true },
