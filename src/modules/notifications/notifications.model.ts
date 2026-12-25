@@ -11,6 +11,7 @@ export const NOTIFICATION_TYPES = [
   "REVIEW_RECEIVED",
   "BATCH_APPROVED",
   "BATCH_REJECTED",
+  "WISHLIST_SAVED",
 ] as const;
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];

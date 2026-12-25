@@ -5,6 +5,12 @@ import {
   type BatchDocument,
 } from "../batches/batches.model.ts";
 import { toBatchDto } from "../batches/batches.service.ts";
+import {
+  notifyBestEffort,
+  notifyEvent,
+  resolveRecipientByEmail,
+} from "../notifications/notifications.service.ts";
+import { usersCollection } from "../users/users.model.ts";
 import { wishlistsCollection, type WishlistDocument } from "./wishlist.model.ts";
 import { isObjectIdString, type WishlistListQuery } from "./wishlist.validation.ts";
 
@@ -37,11 +43,45 @@ export async function saveToWishlist(userId: ObjectId, batchId: string) {
 
   const now = new Date();
   try {
-    await wishlistsCollection().insertOne({
+    const inserted = await wishlistsCollection().insertOne({
       userId,
       batchId: batch._id,
       createdAt: now,
       updatedAt: now,
+    });
+
+    // Post-success side effect only: never fail a completed save.
+    // The buyer gets a confirmation, the operator sees demand for their
+    // harvest, and admins are copied (existing event pattern). The
+    // wishlist entry ID is the dedupe entity, so removing and saving
+    // again later legitimately notifies again as a new save record.
+    await notifyBestEffort("wishlist saved", async () => {
+      const buyer = await usersCollection().findOne(
+        { _id: userId },
+        { projection: { name: 1, email: 1 } },
+      );
+      await notifyEvent({
+        type: "WISHLIST_SAVED",
+        entityType: "batch",
+        entityId: inserted.insertedId,
+        title: "New wishlist save",
+        message: `${buyer?.name ?? "A buyer"} saved your ${batch.cropName} harvest from ${batch.farmName} to a wishlist.`,
+        primaryEmail: batch.operatorEmail,
+        primaryLink: `/dashboard/operator/my-batches/${batch._id}`,
+        adminLink: "/dashboard/admin/batches",
+      });
+      if (buyer?.email) {
+        await notifyEvent({
+          type: "WISHLIST_SAVED",
+          entityType: "batch",
+          entityId: inserted.insertedId,
+          title: "Saved to wishlist",
+          message: `You saved "${batch.title}" to your wishlist.`,
+          primaryEmail: buyer.email,
+          primaryLink: `/batches/${batch._id}`,
+          includeAdmins: false,
+        });
+      }
     });
     return { batchId: batch._id.toString(), saved: true, alreadySaved: false };
   } catch (error) {
