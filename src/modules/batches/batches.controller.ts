@@ -1,8 +1,7 @@
 import type { Request, Response } from "express";
-import type { WithId } from "mongodb";
 import { sendError, sendSuccess } from "../../utils/api-response.ts";
 import type { AuthenticatedUser } from "../../types/auth.ts";
-import { BATCH_STATUSES, type BatchDocument } from "./batches.model.ts";
+import { BATCH_STATUSES } from "./batches.model.ts";
 import * as batchesService from "./batches.service.ts";
 import { uploadImageToImgbb } from "../../utils/imgbb.ts";
 import {
@@ -10,18 +9,6 @@ import {
   validateBrowseQuery,
   validateOperatorBatchQuery,
 } from "./batches.validation.ts";
-
-function toDto(batch: WithId<BatchDocument>) {
-  return {
-    ...batch,
-    _id: batch._id.toString(),
-    cropId: batch.cropId.toString(),
-    harvestDate: batch.harvestDate.toISOString(),
-    createdAt: batch.createdAt.toISOString(),
-    soldKg: batch.totalKg - batch.availableKg,
-    soldOut: batch.status === "open" && batch.availableKg === 0,
-  };
-}
 
 /** verifyToken guarantees the principal on protected routes. */
 function principal(req: Request): AuthenticatedUser {
@@ -36,14 +23,14 @@ export async function browseBatches(req: Request, res: Response) {
   const result = await batchesService.browseBatches(parsed.value);
   return sendSuccess(
     res,
-    { ...result, batches: result.batches.map(toDto) },
+    { ...result, batches: result.batches.map(batchesService.toBatchDto) },
     "Open harvests.",
   );
 }
 
 export async function getBatchDetails(req: Request, res: Response) {
   const batch = await batchesService.getBatchById(String(req.params.id));
-  return sendSuccess(res, toDto(batch), "Harvest.");
+  return sendSuccess(res, batchesService.toBatchDto(batch), "Harvest.");
 }
 
 export async function createBatch(req: Request, res: Response) {
@@ -52,7 +39,7 @@ export async function createBatch(req: Request, res: Response) {
     return sendError(res, 400, "Check the harvest details.", parsed.errors);
   }
   const batch = await batchesService.createBatch(principal(req), parsed.value);
-  return sendSuccess(res, toDto(batch), "Harvest published.", 201);
+  return sendSuccess(res, batchesService.toBatchDto(batch), "Harvest published.", 201);
 }
 
 export async function listMyBatches(req: Request, res: Response) {
@@ -68,7 +55,7 @@ export async function listMyBatches(req: Request, res: Response) {
   );
   return sendSuccess(
     res,
-    { ...result, batches: result.batches.map(toDto) },
+    { ...result, batches: result.batches.map(batchesService.toBatchDto) },
     "Your harvests.",
   );
 }
@@ -83,7 +70,7 @@ export async function updateBatch(req: Request, res: Response) {
     String(req.params.id),
     parsed.value,
   );
-  return sendSuccess(res, toDto(batch), "Harvest updated.");
+  return sendSuccess(res, batchesService.toBatchDto(batch), "Harvest updated.");
 }
 
 export async function deleteBatch(req: Request, res: Response) {
@@ -115,7 +102,7 @@ export async function transitionBatchStatus(req: Request, res: Response) {
   );
   return sendSuccess(
     res,
-    { batch: toDto(result.batch) },
+    { batch: batchesService.toBatchDto(result.batch) },
     "Harvest status updated.",
   );
 }
@@ -129,5 +116,5 @@ export async function listAllBatches(req: Request, res: Response) {
     return sendError(res, 400, "Unknown harvest status.");
   }
   const batches = await batchesService.listAllBatches(status);
-  return sendSuccess(res, batches.map(toDto), "All harvests.");
+  return sendSuccess(res, batches.map(batchesService.toBatchDto), "All harvests.");
 }

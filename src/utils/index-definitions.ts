@@ -118,6 +118,16 @@ export const INDEX_DEFINITIONS: readonly IndexDefinition[] = [
     options: { name: "notifications_created_idx" },
   },
   {
+    collection: "wishlists",
+    key: { userId: 1, batchId: 1 },
+    options: { unique: true, name: "unique_user_batch_wishlist" },
+  },
+  {
+    collection: "wishlists",
+    key: { userId: 1, createdAt: -1, _id: -1 },
+    options: { name: "wishlists_user_created_idx" },
+  },
+  {
     collection: "ai_conversations",
     key: { userEmail: 1, conversationId: 1 },
     options: { unique: true },

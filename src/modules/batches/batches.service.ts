@@ -30,6 +30,19 @@ function escapeRegex(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** Public batch representation; soldKg/soldOut are derived, never stored. */
+export function toBatchDto(batch: WithId<BatchDocument>) {
+  return {
+    ...batch,
+    _id: batch._id.toString(),
+    cropId: batch.cropId.toString(),
+    harvestDate: batch.harvestDate.toISOString(),
+    createdAt: batch.createdAt.toISOString(),
+    soldKg: batch.totalKg - batch.availableKg,
+    soldOut: batch.status === "open" && batch.availableKg === 0,
+  };
+}
+
 /** Delete guard: any confirmed fulfilment-stage order blocks deletion. */
 async function hasConfirmedOrders(batchId: ObjectId): Promise<boolean> {
   const count = await ordersCollection().countDocuments(

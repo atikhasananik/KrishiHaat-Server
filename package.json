@@ -8,7 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/modules/payments/payments.stripe.test.ts src/modules/reviews/reviews.validation.test.ts src/modules/ai/ai.intent.test.ts src/modules/ai/ai.service.test.ts src/modules/batches/batches.ai-search.test.ts src/utils/index-definitions.test.ts src/modules/notifications/notifications.validation.test.ts"
+    "test": "tsx --test src/modules/payments/payments.stripe.test.ts src/modules/reviews/reviews.validation.test.ts src/modules/ai/ai.intent.test.ts src/modules/ai/ai.service.test.ts src/modules/batches/batches.ai-search.test.ts src/utils/index-definitions.test.ts src/modules/notifications/notifications.validation.test.ts src/modules/wishlist/wishlist.validation.test.ts"
   },
   "keywords": [],
   "author": "",
