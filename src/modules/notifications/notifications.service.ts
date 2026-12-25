@@ -197,6 +197,57 @@ export async function createNotifications(
   return created;
 }
 
+/**
+ * Single entry point for business-event notifications: resolve the
+ * primary recipient (from a trusted email snapshot on the business
+ * document) plus every admin account, then create one document per
+ * recipient. Callers wrap this in notifyBestEffort so a failure here
+ * never reverses the already-committed business operation.
+ */
+export interface NotifyEventInput {
+  type: NotificationType;
+  entityType: NotificationEntityType;
+  entityId?: ObjectId;
+  title: string;
+  message: string;
+  /** Trusted email snapshot of the primary recipient (e.g. order.operatorEmail). */
+  primaryEmail?: string;
+  primaryLink?: string;
+  /** Additional already-resolved recipients (e.g. every buyer of a dispatched batch). */
+  extraRecipients?: NotificationRecipient[];
+  adminLink?: string;
+  /** Defaults to true; pass false for periodic/admin-only-excluded events. */
+  includeAdmins?: boolean;
+}
+
+export async function notifyEvent(
+  input: NotifyEventInput,
+): Promise<number> {
+  const recipients: NotificationRecipient[] = [];
+
+  if (input.primaryEmail) {
+    const primary = await resolveRecipientByEmail(input.primaryEmail);
+    if (primary) recipients.push({ ...primary, link: input.primaryLink });
+  }
+  if (input.extraRecipients) recipients.push(...input.extraRecipients);
+
+  if (input.includeAdmins !== false) {
+    const admins = await resolveAdminRecipients();
+    for (const admin of admins) {
+      recipients.push({ ...admin, link: input.adminLink });
+    }
+  }
+
+  return createNotifications({
+    type: input.type,
+    entityType: input.entityType,
+    entityId: input.entityId,
+    title: input.title,
+    message: input.message,
+    recipients,
+  });
+}
+
 export async function listOwnNotifications(
   recipientId: ObjectId,
   query: NotificationListQuery,

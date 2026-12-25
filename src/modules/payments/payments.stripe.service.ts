@@ -7,6 +7,10 @@ import {
 } from "../../config/stripe.config.ts";
 import { AppError } from "../../utils/app-error.ts";
 import { batchesCollection } from "../batches/batches.model.ts";
+import {
+  notifyBestEffort,
+  notifyEvent,
+} from "../notifications/notifications.service.ts";
 import { ordersCollection } from "../orders/orders.model.ts";
 import * as ordersService from "../orders/orders.service.ts";
 import { paymentsCollection, type PaymentDocument } from "./payments.model.ts";
@@ -230,6 +234,19 @@ async function settleStripeSession(
     return;
   }
 
+  // Set inside the transaction only on the path that actually finalizes
+  // a paid order; notifications fire after the transaction commits, so
+  // duplicate-webhook early returns never emit and retries dedupe.
+  const finalized: {
+    order: {
+      orderId: ObjectId;
+      buyerEmail: string;
+      cropName: string;
+      quantityKg: number;
+      totalAmount: number;
+    } | null;
+  } = { order: null };
+
   const session = client.startSession();
   try {
     await session.withTransaction(async () => {
@@ -372,7 +389,45 @@ async function settleStripeSession(
         orderId: order._id.toString(),
         outcome: stock ? "paid" : "refund_pending",
       });
+      if (stock) {
+        finalized.order = {
+          orderId: order._id,
+          buyerEmail: order.buyerEmail,
+          cropName: order.cropName,
+          quantityKg: order.quantityKg,
+          totalAmount: order.totalAmount,
+        };
+      }
     });
+
+    // Post-commit only (verified payment, stock decremented, order
+    // confirmed). notifyBestEffort swallows failures so notification
+    // problems can never roll back a settled payment.
+    if (finalized.order) {
+      const settled = finalized.order;
+      await notifyBestEffort("payment success", async () => {
+        await notifyEvent({
+          type: "PAYMENT_SUCCESS",
+          entityType: "payment",
+          entityId: paymentId,
+          title: "Payment successful",
+          message: `Payment of ৳${settled.totalAmount} for ${settled.quantityKg} kg of ${settled.cropName} was successful.`,
+          primaryEmail: settled.buyerEmail,
+          primaryLink: "/dashboard/user/payments",
+          adminLink: "/dashboard/admin/transactions",
+        });
+        await notifyEvent({
+          type: "ORDER_CONFIRMED",
+          entityType: "order",
+          entityId: settled.orderId,
+          title: "Order confirmed",
+          message: `Your order for ${settled.quantityKg} kg of ${settled.cropName} is confirmed.`,
+          primaryEmail: settled.buyerEmail,
+          primaryLink: "/dashboard/user/orders",
+          adminLink: "/dashboard/admin/transactions",
+        });
+      });
+    }
   } finally {
     await session.endSession();
   }

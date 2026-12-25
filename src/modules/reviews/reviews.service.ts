@@ -2,6 +2,10 @@ import { MongoServerError, ObjectId, type WithId } from "mongodb";
 import { AppError } from "../../utils/app-error.ts";
 import type { AuthenticatedUser } from "../../types/auth.ts";
 import { batchesCollection } from "../batches/batches.model.ts";
+import {
+  notifyBestEffort,
+  notifyEvent,
+} from "../notifications/notifications.service.ts";
 import { ordersCollection, type OrderDocument } from "../orders/orders.model.ts";
 import {
   reviewsCollection,
@@ -73,6 +77,20 @@ export async function createReview(
 
   try {
     const result = await reviewsCollection().insertOne(review);
+
+    // Post-success side effect only: never fail a created review.
+    await notifyBestEffort("review received", () =>
+      notifyEvent({
+        type: "REVIEW_RECEIVED",
+        entityType: "review",
+        entityId: result.insertedId,
+        title: "New review received",
+        message: `${order.farmName} received a ${input.rating}-star review.`,
+        primaryEmail: order.operatorEmail,
+        primaryLink: `/dashboard/operator/my-batches/${order.batchId}`,
+        adminLink: "/dashboard/admin/batches",
+      }),
+    );
     return toPublicReview({ ...review, _id: result.insertedId });
   } catch (error) {
     if (isDuplicateReviewError(error)) {

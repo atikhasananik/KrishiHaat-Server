@@ -9,6 +9,12 @@ import {
 } from "./batches.model.ts";
 import type { CreateBatchInput } from "./batches.validation.ts";
 import type { OperatorBatchQuery } from "./batches.validation.ts";
+import {
+  notifyBestEffort,
+  notifyEvent,
+  resolveRecipientByEmail,
+  type NotificationRecipient,
+} from "../notifications/notifications.service.ts";
 import { ordersCollection } from "../orders/orders.model.ts";
 import { getFarmRatings } from "../reviews/reviews.service.ts";
 import { DISTRICTS } from "../../constants/districts.ts";
@@ -540,20 +546,26 @@ export async function transitionBatchStatus(
     );
   }
 
+  // Snapshot the dispatchable orders (buyer emails) up front when this
+  // transition is a dispatch, so buyers can be notified after success.
+  let dispatchBuyerEmails: string[] = [];
   if (nextStatus === "dispatched") {
     // Backend gate (the UI mirror is not sufficient): an empty harvest —
     // no paid, undelivered orders — can never be dispatched.
-    const eligible = await ordersCollection().countDocuments(
-      {
-        batchId: _id,
-        paymentStatus: "paid",
-        status: { $in: ["confirmed", "dispatched"] },
-      },
-      { limit: 1 },
-    );
-    if (eligible === 0) {
+    const eligible = await ordersCollection()
+      .find(
+        {
+          batchId: _id,
+          paymentStatus: "paid",
+          status: { $in: ["confirmed", "dispatched"] },
+        },
+        { projection: { buyerEmail: 1 } },
+      )
+      .toArray();
+    if (eligible.length === 0) {
       throw AppError.conflict("No orders available for dispatch.");
     }
+    dispatchBuyerEmails = eligible.map((order) => order.buyerEmail);
   }
 
   const updated = await batchesCollection().findOneAndUpdate(
@@ -565,6 +577,29 @@ export async function transitionBatchStatus(
     throw AppError.conflict(
       "This harvest changed in the meantime. Refresh and try again.",
     );
+  }
+
+  if (nextStatus === "dispatched" && dispatchBuyerEmails.length > 0) {
+    // One notification per affected buyer (batch-level dispatch), plus
+    // every admin. Post-success only; failure never undoes the dispatch.
+    await notifyBestEffort("batch dispatched", async () => {
+      const recipients: NotificationRecipient[] = [];
+      for (const email of new Set(dispatchBuyerEmails)) {
+        const buyer = await resolveRecipientByEmail(email);
+        if (buyer) {
+          recipients.push({ ...buyer, link: "/dashboard/user/orders" });
+        }
+      }
+      await notifyEvent({
+        type: "ORDER_DISPATCHED",
+        entityType: "batch",
+        entityId: _id,
+        title: "Order dispatched",
+        message: `Your order from ${existing.farmName} has been dispatched.`,
+        extraRecipients: recipients,
+        adminLink: "/dashboard/admin/transactions",
+      });
+    });
   }
 
   if (nextStatus === "cancelled") {

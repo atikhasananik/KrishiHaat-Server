@@ -2,6 +2,10 @@ import { ObjectId } from "mongodb";
 import type { AuthenticatedUser } from "../../types/auth.ts";
 import { AppError } from "../../utils/app-error.ts";
 import { batchesCollection } from "../batches/batches.model.ts";
+import {
+  notifyBestEffort,
+  notifyEvent,
+} from "../notifications/notifications.service.ts";
 import { paymentsCollection } from "../payments/payments.model.ts";
 import { getReviewedOrderIds } from "../reviews/reviews.service.ts";
 import {
@@ -79,6 +83,20 @@ export async function createOrder(
   };
 
   const result = await ordersCollection().insertOne(document);
+
+  // Post-success side effect only: never fail a created order.
+  await notifyBestEffort("order placed", () =>
+    notifyEvent({
+      type: "ORDER_PLACED",
+      entityType: "order",
+      entityId: result.insertedId,
+      title: "New order received",
+      message: `${buyer.name} ordered ${input.quantityKg} kg of ${batch.cropName}.`,
+      primaryEmail: batch.operatorEmail,
+      primaryLink: `/dashboard/operator/my-batches/${batch._id}`,
+      adminLink: "/dashboard/admin/transactions",
+    }),
+  );
   return { ...document, _id: result.insertedId };
 }
 
@@ -252,6 +270,19 @@ export async function deliverOrder(operatorEmail: string, orderId: string) {
       "This order changed in the meantime. Refresh and try again.",
     );
   }
+
+  await notifyBestEffort("order delivered", () =>
+    notifyEvent({
+      type: "ORDER_DELIVERED",
+      entityType: "order",
+      entityId: updated._id,
+      title: "Order delivered",
+      message: `Your order for ${updated.quantityKg} kg of ${updated.cropName} has been delivered.`,
+      primaryEmail: updated.buyerEmail,
+      primaryLink: "/dashboard/user/orders",
+      adminLink: "/dashboard/admin/transactions",
+    }),
+  );
   return updated;
 }
 
@@ -264,6 +295,20 @@ export async function deliverAllOrders(operatorEmail: string, batchId: string) {
   const _id = toObjectId(batchId, "Harvest");
   await assertDispatchableOwnBatch(operatorEmail, _id);
 
+  // Snapshot eligible orders first so each buyer can be notified after
+  // the bulk update succeeds (updateMany returns no documents).
+  const eligible = await ordersCollection()
+    .find(
+      {
+        batchId: _id,
+        operatorEmail,
+        paymentStatus: "paid",
+        status: { $in: DELIVERABLE_FROM },
+      },
+      { projection: { _id: 1, buyerEmail: 1, cropName: 1, quantityKg: 1 } },
+    )
+    .toArray();
+
   const result = await ordersCollection().updateMany(
     {
       batchId: _id,
@@ -273,5 +318,22 @@ export async function deliverAllOrders(operatorEmail: string, batchId: string) {
     },
     { $set: { status: "delivered" as OrderStatus } },
   );
+
+  if (result.modifiedCount > 0) {
+    await notifyBestEffort("orders delivered (bulk)", async () => {
+      for (const order of eligible) {
+        await notifyEvent({
+          type: "ORDER_DELIVERED",
+          entityType: "order",
+          entityId: order._id,
+          title: "Order delivered",
+          message: `Your order for ${order.quantityKg} kg of ${order.cropName} has been delivered.`,
+          primaryEmail: order.buyerEmail,
+          primaryLink: "/dashboard/user/orders",
+          adminLink: "/dashboard/admin/transactions",
+        });
+      }
+    });
+  }
   return { batchId: _id.toString(), updatedCount: result.modifiedCount };
 }
