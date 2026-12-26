@@ -4,6 +4,10 @@ import { APIError } from "better-auth/api";
 import { jwt } from "better-auth/plugins";
 import { client, db } from "../../config/db.ts";
 import { isSuperAdminEmail } from "../../types/auth.ts";
+import {
+  resolveRegistrationRole,
+  roleUpdateViolation,
+} from "./role-policy.ts";
 
 /**
  * Better Auth server instance (AUTHENTICATION.md §2–§3).
@@ -141,6 +145,9 @@ export const auth = betterAuth({
   user: {
     modelName: "users",
     additionalFields: {
+      // `input: true` is required so registration can honour an explicit
+      // `operator` choice; update-time writes are rejected by the
+      // user.update.before hook below (KH-AUD-01).
       role: {
         type: "string",
         required: false,
@@ -163,20 +170,26 @@ export const auth = betterAuth({
     user: {
       create: {
         /**
-         * Sanitisation (AUTHENTICATION.md §3.1, BR-033): keep `operator`
-         * only when submitted exactly; anything else (incl. `admin`)
-         * becomes `user`. `isVerified` is always server-owned. The hook
-         * is idempotent and performs no side effects (retry-safe).
+         * Registration role policy (KH-AUD-01; AUTHENTICATION.md §3.1):
+         * only `user`/`operator` may be requested; an explicit `admin` or
+         * unsupported value is rejected, never coerced. No role supplied
+         * keeps the `user` default. `isVerified` is always server-owned.
+         * The hook is idempotent and performs no side effects (retry-safe).
          */
         before: async (user) => {
           // Super admin (ADR-005): the env-configured owner account is
           // created directly as admin; everyone else can never
           // self-register as admin.
-          const role = isSuperAdminEmail(user.email)
-            ? "admin"
-            : user.role === "operator"
-              ? "operator"
-              : "user";
+          const resolution = resolveRegistrationRole(
+            user.role,
+            isSuperAdminEmail(user.email),
+          );
+          if (!resolution.ok) {
+            throw new APIError("BAD_REQUEST", {
+              message: resolution.message,
+            });
+          }
+          const role = resolution.role;
           if (role === "operator" && !user.farmName) {
             throw new APIError("BAD_REQUEST", {
               message:
@@ -184,6 +197,27 @@ export const auth = betterAuth({
             });
           }
           return { data: { ...user, role, isVerified: false } };
+        },
+      },
+      update: {
+        /**
+         * KH-AUD-01: `role` is declared `input: true` so the registration
+         * flow can honour an `operator` choice (Better Auth 1.7 has no
+         * create-only input mode), which also makes it writable through
+         * the generic update-user endpoint. Reject any update carrying a
+         * `role` value; roles change only via the super-admin REST
+         * endpoint (PATCH /admin/users/:id/role, native-driver update in
+         * users.service.ts, which does not pass through these hooks).
+         * Throwing (not returning stripped data) is required: update
+         * hooks merge returned data, they cannot delete keys.
+         */
+        before: async (data) => {
+          if (roleUpdateViolation(data) === "role") {
+            throw new APIError("BAD_REQUEST", {
+              message:
+                "Role cannot be changed through profile updates.",
+            });
+          }
         },
       },
     },

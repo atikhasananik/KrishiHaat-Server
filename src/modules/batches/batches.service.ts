@@ -1,4 +1,10 @@
-import { ObjectId, type Filter, type Sort, type WithId } from "mongodb";
+import {
+  ObjectId,
+  type Filter,
+  type Sort,
+  type UpdateFilter,
+  type WithId,
+} from "mongodb";
 import type { AuthenticatedUser } from "../../types/auth.ts";
 import { AppError } from "../../utils/app-error.ts";
 import { cropsCollection, type CropCategory } from "../crops/crops.model.ts";
@@ -423,6 +429,37 @@ export function listAllBatches(status?: string) {
   return batchesCollection().find(filter).sort({ createdAt: -1 }).toArray();
 }
 
+/**
+ * Stock adjustment plan for a `totalKg` edit (KH-AUD-02).
+ *
+ * Availability is never rewritten from a stale snapshot. The write applies
+ * `deltaKg` via `$inc` (which commutes with a concurrent payment settle's
+ * `$inc`) guarded by `totalKg === snapshotTotal` (edit-vs-edit) and
+ * `availableKg >= minAvailableKg` (new total must still cover sold kg at
+ * write time). Sold stock therefore can never become available again.
+ */
+export type TotalKgUpdatePlan =
+  | { ok: true; deltaKg: number; minAvailableKg: number; soldKg: number }
+  | { ok: false; soldKg: number };
+
+export function buildTotalKgUpdate(
+  snapshot: { totalKg: number; availableKg: number },
+  newTotalKg: number,
+): TotalKgUpdatePlan {
+  const soldKg = snapshot.totalKg - snapshot.availableKg;
+  if (newTotalKg < soldKg) return { ok: false, soldKg };
+  return {
+    ok: true,
+    deltaKg: newTotalKg - snapshot.totalKg,
+    // Write-time guard: availableNow >= snapshotTotal - newTotalKg is
+    // exactly "newTotalKg >= soldNow" (and hence new availableKg >= 0).
+    // Negative when increasing, i.e. vacuous under the availableKg >= 0
+    // invariant.
+    minAvailableKg: snapshot.totalKg - newTotalKg,
+    soldKg,
+  };
+}
+
 export async function updateBatch(
   operator: AuthenticatedUser,
   id: string,
@@ -456,15 +493,18 @@ export async function updateBatch(
     $set.harvestDate = harvestDate;
   }
 
+  let stockPlan: Extract<TotalKgUpdatePlan, { ok: true }> | null = null;
   if (patch.totalKg !== undefined) {
-    const soldKg = existing.totalKg - existing.availableKg;
-    if (patch.totalKg < soldKg) {
+    const plan = buildTotalKgUpdate(existing, patch.totalKg);
+    if (!plan.ok) {
       throw AppError.badRequest(
-        `Total quantity cannot be below the ${soldKg} kg already ordered.`,
+        `Total quantity cannot be below the ${plan.soldKg} kg already ordered.`,
       );
     }
+    stockPlan = plan;
     $set.totalKg = patch.totalKg;
-    $set.availableKg = patch.totalKg - soldKg;
+    // availableKg is adjusted by $inc at write time (below), never $set
+    // from this snapshot — a concurrent settle must not be overwritten.
   }
 
   if (patch.cropId !== undefined) {
@@ -491,9 +531,26 @@ export async function updateBatch(
     return existing;
   }
 
+  // Atomic conditional write (KH-AUD-02): when totalKg changes, require
+  // the snapshot total still current (edit-vs-edit guard) and current
+  // availability to cover the reduction (settle guard), then $inc the
+  // delta so a concurrent settle's decrement is preserved, never undone.
+  const filter: Filter<BatchDocument> = {
+    _id,
+    operatorEmail: operator.email,
+    status: "open",
+  };
+  const update: UpdateFilter<BatchDocument> = { $set };
+  if (stockPlan) {
+    filter.totalKg = existing.totalKg;
+    filter.availableKg = { $gte: stockPlan.minAvailableKg };
+    if (stockPlan.deltaKg !== 0) {
+      update.$inc = { availableKg: stockPlan.deltaKg };
+    }
+  }
   const updated = await batchesCollection().findOneAndUpdate(
-    { _id, operatorEmail: operator.email, status: "open" },
-    { $set },
+    filter,
+    update,
     { returnDocument: "after" },
   );
   if (!updated) {
