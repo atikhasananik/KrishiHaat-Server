@@ -54,11 +54,13 @@ Documented production origins from ADR-014:
 - **Orders**: Buyer order creation with server-computed totals, Stripe Checkout hand-off, buyer order history/details, operator batch-order views, and single/bulk delivery marking.
 - **Payments**: Stripe Checkout only, BDT minor-unit amounts, signed raw-body webhooks, idempotent finalization, transactionally guarded stock decrement, and buyer/operator/admin payment views.
 - **Ratings and reviews**: one immutable review per eligible paid-and-delivered order, public paginated batch reviews, and farm-wide average rating/total review counts.
+- **Wishlist** (ADR-017): buyer-only saved batches in a dedicated `wishlists` collection (references only, resolved live at read time), duplicate-safe via a unique `(userId, batchId)` index.
+- **Notifications** (ADR-016): server-generated per-recipient notifications from domain events (orders, payments, batch lifecycle, wishlist saves, reviews) with internal dedupe keys; personal read/mark/delete plus an admin read-only platform list.
 - **Image uploads**: authenticated profile uploads and verified-operator batch uploads proxied to ImgBB from memory (JPEG/PNG/WEBP, max 5 MB).
 - **Krishi AI**: login-only chat for Buyers/Operators, deterministic intent/search parsing, live open-batch grounding, Groq responses with safe fallbacks, and per-account conversation persistence.
 - **Stats**: admin platform stats and revenue-by-category chart, operator harvest stats, and buyer order stats.
 - **Database readiness**: native MongoDB connection with cached client, startup index verification, and fail-fast startup/cold-start behavior.
-- **Tests**: unit tests for Stripe helpers, review validation, AI intent/service behavior, AI batch search filters, and index definitions.
+- **Tests**: 79 unit tests across ten files — Stripe helpers, review/wishlist/notification validation, AI intent/service behavior, AI batch search filters, batch stock-update planning (KH-AUD-02), registration role policy (KH-AUD-01), and index definitions.
 
 ## Tech Stack
 
@@ -143,13 +145,15 @@ KrishiHaat-Server/
 │   │   ├── require-role.ts      # Role, super-admin, verified-operator gates
 │   │   └── error-handler.ts     # 404 + central error envelope handler
 │   ├── modules/
-│   │   ├── auth/                # Better Auth instance + database hooks
+│   │   ├── auth/                # Better Auth instance, database hooks, role-policy helpers
 │   │   ├── users/               # Admin user listing, verification, role changes, profile upload
 │   │   ├── crops/               # Crop CRUD + validation
 │   │   ├── batches/             # Harvest catalogue, operator management, AI search
 │   │   ├── orders/              # Buyer orders + operator delivery management
 │   │   ├── payments/            # Stripe Checkout, webhook, verify-session, payment lists
 │   │   ├── reviews/             # Review creation, public batch reviews, ratings
+│   │   ├── notifications/       # Per-recipient event notifications, dedupe, admin list
+│   │   ├── wishlist/            # Buyer saved batches (references only, live-resolved)
 │   │   ├── stats/               # Admin/operator/buyer stats + revenue chart
 │   │   └── ai/                  # Chat validation, intent parser, Groq orchestration, history
 │   ├── routes/
@@ -203,7 +207,7 @@ If MongoDB connection or index initialization fails, startup exits with a non-ze
 
 ```bash
 npm run typecheck   # tsc --noEmit
-npm test            # tsx --test across the six test files
+npm test            # tsx --test across the ten test files (79 tests)
 npm run dev         # local development server
 ```
 
@@ -248,7 +252,7 @@ The server uses the **native `mongodb` driver** with the database name `KrishiHa
 
 ### Collections
 
-Application data uses seven collections: the five core collections plus the two documented extensions:
+Application data uses nine collections: the five core collections plus four documented, owner-approved extensions:
 
 | Collection | Purpose | Key fields |
 |---|---|---|
@@ -259,6 +263,8 @@ Application data uses seven collections: the five core collections plus the two 
 | `payments` | Stripe payment attempts and audit fields | `orderId`, `batchId`, `tranId`, `provider: "stripe"`, `amount`, `amountMinor`, `currency`, `status`, Stripe session/intent/event fields, review flags, email/crop snapshots |
 | `ai_conversations` | Krishi AI saved conversations (ADR-007) | `conversationId`, `userEmail`, `title`, `messages[]` (with optional `intent`/batch snapshots), timestamps |
 | `reviews` | Immutable order reviews (ADR-015) | `orderId`, `batchId`, `buyerEmail`, `operatorEmail`, `farmName`, `reviewerDisplayName`, `rating`, `comment`, `verifiedPurchase`, timestamps |
+| `notifications` | Per-recipient event notifications (ADR-016) | `recipientId`, `recipientRole`, `type`, `title`, `message`, optional `link`/`entityType`/`entityId`, internal `dedupeKey`, `isRead`, timestamps |
+| `wishlists` | Buyer saved batches (ADR-017) | `userId`, `batchId`, timestamps (references only; batch data resolved live from `batches`) |
 
 Better Auth's infrastructure collections (sessions, accounts, verification/JWKS data) are managed separately by the Better Auth MongoDB adapter and are outside the application collection count.
 
@@ -283,6 +289,8 @@ Better Auth's infrastructure collections (sessions, accounts, verification/JWKS 
 | `orders` | `{ tranId: 1 }` **unique**; `{ buyerEmail: 1, createdAt: -1 }`; `{ batchId: 1 }`; `{ operatorEmail: 1 }` |
 | `payments` | `{ tranId: 1 }` **unique partial** where `status: "VALID"` (`one_valid_payment_per_tran`); `{ orderId: 1, provider: 1 }` **unique partial** where `provider: "stripe"` (`one_stripe_attempt_per_order`); `{ stripeCheckoutSessionId: 1 }` **unique sparse** (`unique_stripe_checkout_session`); `{ buyerEmail: 1, createdAt: -1 }`; `{ operatorEmail: 1 }` |
 | `reviews` | `{ orderId: 1 }` **unique** (`one_review_per_order`); `{ operatorEmail: 1 }` (`reviews_operator_idx`); `{ batchId: 1, createdAt: -1, _id: -1 }` (`reviews_batch_created_idx`) |
+| `notifications` | `{ recipientId: 1, createdAt: -1, _id: -1 }`; `{ recipientId: 1, isRead: 1, createdAt: -1, _id: -1 }`; `{ dedupeKey: 1 }` **unique**; `{ recipientRole: 1, createdAt: -1, _id: -1 }`; `{ createdAt: -1, _id: -1 }` |
+| `wishlists` | `{ userId: 1, batchId: 1 }` **unique**; `{ userId: 1, createdAt: -1, _id: -1 }` |
 | `ai_conversations` | `{ userEmail: 1, conversationId: 1 }` **unique**; `{ userEmail: 1, updatedAt: -1 }` |
 
 Index initialization behavior:
@@ -311,7 +319,8 @@ Index initialization behavior:
 Registration hooks enforce:
 
 - `SUPER_ADMIN_EMAIL` matching accounts become `admin`.
-- Otherwise, only an exact `operator` role is kept; any other submitted role (including `admin`) becomes `user`.
+- Otherwise, only exact `user`/`operator` requests are accepted; an explicit `admin` or unsupported role value is **rejected** (`400`), never coerced. Omitting the role defaults to `user`.
+- A `user.update.before` hook additionally rejects any profile update carrying a `role` value, so no signed-in user can change their own role through Better Auth's generic `update-user` endpoint (KH-AUD-01). Role changes remain super-admin-only via `PATCH /admin/users/:id/role`.
 - Operator registration requires `farmName`.
 - `isVerified` is always initialized to `false` by the server.
 
@@ -398,7 +407,7 @@ Better Auth also exposes its standard supporting endpoints under the same catch-
 | `POST` | `/batches` | Verified Operator | Body: `{ cropId, title, description, image, district, harvestDate, totalKg, pricePerKg, minOrderKg, deliveryCharge }`. Crop must exist and be active; harvest date must be in the future; district must be canonical; positive numeric/whole-number rules apply; `minOrderKg <= totalKg`. Server snapshots crop name/category, operator name/email, and farm name; initializes `availableKg = totalKg` and `status = "open"`. Returns `201`. |
 | `GET` | `/operator/batches` | Operator | Own batches only. Query: `search`, `status` (`open`, `dispatched`, `delivered`, `cancelled`), `category`, `page` (default `1`), `limit` (default `9`, max `60`), `sortBy` (`createdAt`, `harvestDate`, `pricePerKg`, `title`; default `createdAt`), `sortOrder` (`asc`/`desc`; default `desc`). Returns paginated shape. |
 | `POST` | `/batches/upload-image` | Verified Operator | Multipart field `image`; JPEG/PNG/WEBP only, max 5 MB; uploaded server-side to ImgBB. Returns `{ url }`. |
-| `PATCH` | `/batches/:id` | Operator (owner) | Partial update of an own **open** batch. `cropId` must be an active crop; `totalKg` cannot fall below already-sold kg (updates `availableKg` accordingly); new harvest date must be in the future. Returns updated batch. |
+| `PATCH` | `/batches/:id` | Operator (owner) | Partial update of an own **open** batch. `cropId` must be an active crop; `totalKg` cannot fall below already-sold kg; availability is adjusted atomically at write time with a conditional `$inc` delta guarded by the snapshot `totalKg` and a minimum-availability threshold, so a concurrent payment settle can never resurrect sold stock (KH-AUD-02); new harvest date must be in the future. Returns updated batch. |
 | `PATCH` | `/batches/:id/status` | Operator (owner) | Body: `{ status }` where status is `dispatched` or `cancelled`. Legal transition is only `open → dispatched` or `open → cancelled`. Dispatch requires at least one eligible paid, undelivered order; dispatch changes only batch status. Cancel also updates `confirmed` orders to `status: "cancelled"`, `paymentStatus: "refund_pending"`. Returns `{ batch }`. |
 | `DELETE` | `/batches/:id` | Operator (owner) | Deletes an own batch if it has no confirmed/dispatched/delivered orders; otherwise `409`. Returns `{ deleted: true }`. |
 | `GET` | `/admin/batches` | Admin | All batches, optional `?status=` filter (`open`, `dispatched`, `delivered`, `cancelled`). Returns an array. |
@@ -447,6 +456,31 @@ Payment record statuses: `PENDING`, `VALID`, `FAILED`, `CANCELLED`. The provider
 |---|---|---|---|
 | `POST` | `/reviews` | Buyer | Body: exactly `{ orderId, rating, comment }`. `rating` must be an integer `1–5`; `comment` is trimmed and must be `10–500` characters. The order must belong to the buyer and be successfully paid and delivered. One review per order; duplicates return `409` (also enforced by a unique `reviews.orderId` index). Returns `201` with the minimized public review DTO. |
 | `GET` | `/reviews/batch/:batchId` | Public | Query: `page` (default `1`, max `10000`), `limit` (default `5`, max `20`). Returns newest-first `{ reviews, total, page, limit, totalPages, hasNextPage }` with `reviewerDisplayName`, `rating`, `comment`, `verifiedPurchase: true`, `createdAt`. Buyer emails/full names are not public. |
+
+### Wishlist
+
+Buyer-only (`user`); every query is scoped to the authenticated principal (`userId` from the verified token, never client-supplied).
+
+| Method | Endpoint | Access | Request / behavior |
+|---|---|---|---|
+| `GET` | `/wishlist` | Buyer | Own saved batches, newest first, paginated (`page` default 1, `limit` default 20, max 50). Batch data is resolved live from `batches`; a deleted batch resolves to `batch: null` instead of being silently dropped. |
+| `GET` | `/wishlist/count` | Buyer | `{ count }` of the caller's saved batches. |
+| `GET` | `/wishlist/:batchId/status` | Buyer | `{ saved: boolean }` for one batch. |
+| `POST` | `/wishlist/:batchId` | Buyer | Saves an existing batch (404 if the batch does not exist). Idempotent: re-saving returns the existing entry (unique `(userId, batchId)` index) and emits a `WISHLIST_SAVED` notification only for a new save. |
+| `DELETE` | `/wishlist/:batchId` | Buyer | Removes the caller's save; 404 if not saved. |
+
+### Notifications
+
+Personal endpoints require `verifyToken` (all roles) and are scoped to `recipientId` = authenticated principal; there is no client create endpoint — notifications are generated internally by domain events with unique `dedupeKey` suppression of duplicates.
+
+| Method | Endpoint | Access | Request / behavior |
+|---|---|---|---|
+| `GET` | `/notifications` | Any authenticated | Own notifications, newest first, paginated (max 50/page); supports validated filters (type/read state/date range). |
+| `GET` | `/notifications/unread-count` | Any authenticated | `{ unreadCount }` for the caller. |
+| `PATCH` | `/notifications/read-all` | Any authenticated | Marks all of the caller's notifications read; returns `{ updatedCount }`. |
+| `PATCH` | `/notifications/:id/read` | Any authenticated (owner) | Marks one own notification read; 404 if missing or another user's. |
+| `DELETE` | `/notifications/:id` | Any authenticated (owner) | Deletes one own notification; 404 if missing or another user's. |
+| `GET` | `/admin/notifications` | Admin | Read-only platform-wide list with validated filters, escaped search, max 50/page. |
 
 ### Stats
 
@@ -718,7 +752,7 @@ Both must be configured before starting a Stripe checkout. Never prefix them wit
 - **Server-side validation everywhere**: hand-written validators reject unknown/invalid fields and enforce enums, lengths, numeric bounds, canonical districts, and field allow-lists (for example, AI chat rejects client `system` messages and extra fields; reviews accept only `orderId`, `rating`, `comment`).
 - **Never trust client money/state**: prices, delivery charges, totals, payment status, roles, stock, and `returnTo`-style redirect decisions are server-recomputed or server-owned. Order creation accepts only batch/quantity/contact/address fields.
 - **JWT verification + DB reload**: `verifyToken` verifies JWKS signature/issuer/audience and then reloads role/verification state from `users`; token claims are advisory. This means role changes and verification revocation take effect on API access without waiting for JWT expiry.
-- **Registration hardening**: only Buyer/Operator self-registration; admin only via `SUPER_ADMIN_EMAIL`; `isVerified` starts false; operator requires `farmName`.
+- **Registration hardening**: only Buyer/Operator self-registration — an explicit `admin`/unsupported role is rejected (`400`), never coerced; admin only via `SUPER_ADMIN_EMAIL`; `isVerified` starts false; operator requires `farmName`. A `user.update.before` hook rejects any profile update carrying `role`, so roles can be changed only through the super-admin endpoint (KH-AUD-01).
 - **Ownership scoping**: buyer/operator queries are filtered by token email (`buyerEmail`/`operatorEmail`), with ownership re-checked in services. Reviews/orders/conversations return `404` or `403` for non-owned resources as appropriate.
 - **Payment integrity**: raw-body Stripe signature verification, event-id idempotency, Stripe session/payment/order/amount/currency matching, atomic conditional stock decrement, and MongoDB transactions for successful settlement.
 - **Uploads**: multer memory storage (files never touch disk), MIME type allow-list (JPEG/PNG/WEBP), 5 MB max, server-side ImgBB key, no client key exposure. Upload failures return safe `400`/`502` envelopes.
@@ -737,7 +771,7 @@ Defined in `package.json`:
 | `npm run build` | `tsc -p tsconfig.json` | **Current caveat:** `tsconfig.json` has `"noEmit": true`, so this type-checks but does not emit `dist/`. |
 | `npm run start` | `node dist/server.js` | Expects emitted output in `dist/`; not produced under the current `noEmit` config. Use `npm run dev` locally and the Vercel entry in production. |
 | `npm run typecheck` | `tsc --noEmit` | Type-check only. |
-| `npm test` | `tsx --test ...` | Runs six test files covering Stripe helpers, review validation, AI intent, AI service behavior, AI batch search filters, and index definitions. |
+| `npm test` | `tsx --test ...` | Runs ten test files (79 tests) covering Stripe helpers, review/wishlist/notification validation, AI intent/service behavior, AI batch search filters, batch stock-update planning, registration role policy, and index definitions. |
 
 There is no backend lint script configured. Run `npm run typecheck` and `npm test` before considering a change complete.
 
@@ -800,9 +834,10 @@ Deployment notes:
 - **No self-registration for admins.** Admin access is env-derived via `SUPER_ADMIN_EMAIL`; only the super admin can change roles.
 - **Index management is non-destructive.** The server creates missing indexes but never drops or renames incompatible existing indexes; database operators must resolve conflicts manually.
 - **Backend docs folder is empty.** Project-level requirements/architecture/design docs live in the sibling frontend repository under `docs/`.
+- **MongoDB host and database name are hardcoded.** `src/config/db.ts` builds the Atlas URI from `MONGODB_URER_NAME`/`MONGODB_URER_PASSWORD` but the shard hostnames and database name (`KrishiHaat`) are literals with no env override (audit KH-AUD-10). Until that is made environment-driven, there is no isolated local/staging database topology: any run of this code targets the configured Atlas cluster, and payment finalization additionally requires a replica set (transactions). Do not run dev/test workloads against a production database.
 
 ## Related Frontend Repository
 
 - **Frontend:** [https://github.com/atikhasananik/KrishiHaat](https://github.com/atikhasananik/KrishiHaat) — local sibling directory `../krishihaat/`.
 - **Frontend README:** setup, environment variables, Better Auth/Google sign-in flow, dashboard features, Krishi AI chat UI, and deployment.
-- **Project documentation:** see `../krishihaat/docs/PROJECT-CONTEXT.md` and `../krishihaat/docs/decisions/` (including ADR-002 native MongoDB driver, ADR-003 Better Auth + JWT, ADR-005 env super admin, ADR-007 AI chat persistence, ADR-014 same-origin OAuth/API proxy, and ADR-015 ratings and reviews).
+- **Project documentation:** see `../krishihaat/docs/PROJECT-CONTEXT.md` and `../krishihaat/docs/decisions/` (including ADR-002 native MongoDB driver, ADR-003 Better Auth + JWT, ADR-005 env super admin, ADR-007 AI chat persistence, ADR-014 same-origin OAuth/API proxy, ADR-015 ratings and reviews, ADR-016 notifications, ADR-017 wishlist collection, and ADR-018 internationalization). Security audit findings and remediations (KH-AUD-01 role escalation, KH-AUD-02 batch stock race) are recorded in `../krishihaat/docs/QA-SECURITY-AUDIT.md`.
